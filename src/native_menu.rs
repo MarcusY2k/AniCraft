@@ -321,12 +321,12 @@ impl NativeMenu {
 
     /// Runs the items chosen since the last frame. Call before the frame reads its keys.
     pub fn poll(&mut self, app: &mut App, ctx: &egui::Context) {
-        let held = ctx.input(|i| i.modifiers);
+        let mods = ctx.input(|i| i.modifiers);
         let text = crate::a11y::keyboard(ctx) == crate::a11y::Keyboard::Text;
         while let Ok(id) = self.events.try_recv() {
             let Some(slot) = id.parse::<usize>().ok().and_then(|i| self.slots.get(i)) else { continue };
-            // Greyed since the menu was drawn.
-            if !slot.shown.1 {
+            // Greyed since the menu was drawn, or by an item run before it in this poll (Save As's sheet).
+            if !slot.shown.1 || (held(app) && slot.act != Act::Quit) {
                 continue;
             }
             match &slot.act {
@@ -339,7 +339,7 @@ impl NativeMenu {
                     // as on a Mac.
                     let field = text && matches!(act, Act::Cmd("edit.undo" | "edit.redo" | "edit.select_all"));
                     // Quit is run, not pressed: a dialog holding the keys would swallow ⌘Q.
-                    let key = if *act == Act::Quit { None } else { as_key(&slot.keys, held).or_else(|| field.then(|| chord(&slot.keys)).flatten()) };
+                    let key = if *act == Act::Quit { None } else { as_key(&slot.keys, mods).or_else(|| field.then(|| chord(&slot.keys)).flatten()) };
                     match key {
                         Some((key, modifiers)) => {
                             ctx.input_mut(|i| i.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }))
@@ -361,10 +361,7 @@ impl NativeMenu {
             let events = std::mem::replace(&mut self.events, channel().1);
             *self = Self::build(app, events);
         }
-        // While a dialog holds the keys, the menus wait too; Quit still asks about unsaved work.
-        // A file dialog's sheet leaves the menu bar live, and its answer is for the document it was
-        // asked from, so the menus wait for it as the system's open requests do.
-        let held = app.modal_open() || app.key_capture.is_some() || app.file_dialog_open() || crate::plugin_export_ui::sheet_pending(app);
+        let held = held(app);
         let [about, settings, quit] = app_rows();
         let mut rows: Vec<&Row> = vec![&about, &settings, &quit];
         let mut titles: Vec<&str> = Vec::new();
@@ -412,6 +409,13 @@ impl NativeMenu {
             }
         }
     }
+}
+
+/// While a dialog holds the keys, the menus wait too; Quit still asks about unsaved work.
+/// A file dialog's sheet leaves the menu bar live, and its answer is for the document it was
+/// asked from, so the menus wait for it as the system's open requests do.
+fn held(app: &App) -> bool {
+    app.modal_open() || app.key_capture.is_some() || app.file_dialog_open() || crate::plugin_export_ui::sheet_pending(app)
 }
 
 #[cfg(test)]
