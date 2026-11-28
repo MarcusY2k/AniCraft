@@ -362,7 +362,9 @@ impl NativeMenu {
             *self = Self::build(app, events);
         }
         // While a dialog holds the keys, the menus wait too; Quit still asks about unsaved work.
-        let held = app.modal_open() || app.key_capture.is_some();
+        // A file dialog's sheet leaves the menu bar live, and its answer is for the document it was
+        // asked from, so the menus wait for it as the system's open requests do.
+        let held = app.modal_open() || app.key_capture.is_some() || app.file_dialog_open() || crate::plugin_export_ui::sheet_pending(app);
         let [about, settings, quit] = app_rows();
         let mut rows: Vec<&Row> = vec![&about, &settings, &quit];
         let mut titles: Vec<&str> = Vec::new();
