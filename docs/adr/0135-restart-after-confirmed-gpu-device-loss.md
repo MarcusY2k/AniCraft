@@ -19,6 +19,10 @@ through the failed renderer can itself fail, before the existing close-and-reope
 * Queue each dirty tab's snapshot on its own autosave worker and wait for the result. Report
   failures in the startup log and continue with the copies that succeeded. The replacement can
   reopen clean tabs backed by saved files. The existing Recover window offers unsaved copies.
+  Keep the active tab's completed, deferred Brush strokes (ADR 0129) with its snapshot. Only
+  during handoff, replay them in order into the recovery copy using their captured editing
+  context. Normal frames keep tracing asynchronously, and the replay needs neither the live
+  app nor the background workers' results.
 * Start the same executable with the CPU stage, preferring alternative window APIs. It waits for
   the original process to exit before entering startup. Allow one replacement per process chain.
   The original exits without unwinding the failed graphics stack.

@@ -364,7 +364,7 @@ enum Job {
     Checkpoint { doc: Box<Document>, original: Option<PathBuf>, done: Sender<Result<WriteStats>> },
 }
 
-/// An immutable recovery copy the window can flush even if its painter fails outside the app.
+/// An owned recovery copy the window can flush even if its painter fails outside the app.
 /// It uses the same writer and session as the normal autosave, so the writes cannot race.
 pub struct Checkpoint {
     tx: Weak<Sender<Job>>,
@@ -373,6 +373,12 @@ pub struct Checkpoint {
 }
 
 impl Checkpoint {
+    /// The document this checkpoint will write. Recovery can finish deferred edits in this
+    /// copy while keeping the same writer and original file association.
+    pub fn document_mut(&mut self) -> &mut Document {
+        &mut self.doc
+    }
+
     /// Wait for this snapshot's write, including any I/O error, before releasing the process.
     pub fn flush(self) -> Result<WriteStats> {
         let (done, result) = std::sync::mpsc::channel();

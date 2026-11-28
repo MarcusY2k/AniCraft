@@ -31,24 +31,71 @@ struct Snapshot {
     files: Vec<PathBuf>,
     shot: Option<(PathBuf, Option<u32>)>,
     checkpoints: Vec<anicraft_engine::recovery::Checkpoint>,
+    pending_ink: Option<InkCheckpoint>,
     unavailable: usize,
+}
+
+/// Only the active tab can have deferred ink. Tabs finish it before parking a document.
+struct InkCheckpoint {
+    checkpoint: anicraft_engine::recovery::Checkpoint,
+    ink: crate::ink::Recovery,
+    was_dirty: bool,
+    original: Option<PathBuf>,
 }
 
 impl Snapshot {
     fn capture(app: &crate::app::App) -> Self {
         let mut snapshot = Self { shot: app.shot.as_ref().map(|shot| (shot.path.clone(), shot.width)), ..Self::default() };
         for (session, saver) in crate::tabs::graphics_sessions(app) {
-            if session.is_dirty() {
-                if let Some(checkpoint) = saver.graphics_checkpoint(session) {
-                    snapshot.checkpoints.push(checkpoint);
-                } else {
-                    snapshot.unavailable += 1;
+            let was_dirty = session.is_dirty();
+            let has_ink = std::ptr::eq(session, &app.s) && !app.ink.is_empty();
+            if was_dirty || has_ink {
+                match saver.graphics_checkpoint(session) {
+                    Some(checkpoint) if has_ink => {
+                        snapshot.pending_ink = Some(InkCheckpoint {
+                            checkpoint,
+                            ink: crate::ink::Recovery::capture(app),
+                            was_dirty,
+                            original: session.path.clone(),
+                        });
+                        continue;
+                    }
+                    Some(checkpoint) => {
+                        snapshot.checkpoints.push(checkpoint);
+                        continue;
+                    }
+                    None => snapshot.unavailable += 1,
                 }
-            } else if let Some(path) = &session.path {
-                snapshot.files.push(path.clone());
+            }
+            if !was_dirty {
+                snapshot.files.extend(session.path.clone());
             }
         }
         snapshot
+    }
+
+    fn flush(&mut self) -> usize {
+        let mut failures = self.unavailable;
+        if self.unavailable != 0 {
+            crate::startup::line(&format!("no graphics recovery writer for {} modified document(s)", self.unavailable));
+        }
+        if let Some(mut pending) = self.pending_ink.take() {
+            let (changed, failed) = pending.ink.apply(pending.checkpoint.document_mut());
+            failures += failed;
+            if changed || pending.was_dirty {
+                self.checkpoints.push(pending.checkpoint);
+            } else {
+                // A stroke that paints nothing leaves the clean tab as it was.
+                self.files.extend(pending.original);
+            }
+        }
+        for checkpoint in self.checkpoints.drain(..) {
+            if let Err(error) = checkpoint.flush() {
+                failures += 1;
+                crate::startup::line(&format!("could not flush a graphics recovery copy: {error}"));
+            }
+        }
+        failures
     }
 }
 
@@ -81,14 +128,18 @@ pub fn prepare_paint(app: &crate::app::App) {
 }
 
 pub fn check_device() {
-    if let Some(why) = lost() {
-        recover_window(&why);
-    }
+    recover_window(take_recovery(lost()));
 }
 
-fn recover_window(why: &str) {
-    if let Some(window) = BEFORE_PAINT.try_with(|slot| slot.try_borrow_mut().ok()?.take()).ok().flatten() {
-        handoff(why, window);
+fn take_recovery(why: Option<String>) -> Option<(String, WindowRecovery)> {
+    let why = why?;
+    let window = BEFORE_PAINT.try_with(|slot| slot.try_borrow_mut().ok()?.take()).ok().flatten()?;
+    Some((why, window))
+}
+
+fn recover_window(recovery: Option<(String, WindowRecovery)>) {
+    if let Some((why, window)) = recovery {
+        handoff(&why, window);
     }
 }
 
@@ -97,9 +148,14 @@ fn recover_window(why: &str) {
 pub fn recover_painter_panic(info: &std::panic::PanicHookInfo<'_>) {
     let Some(why) = HEALTH.try_lock().ok().and_then(|health| health.as_ref()?.lost.clone()) else { return };
     let file = info.location().map_or("", |location| location.file());
-    if lost_painter_panic(file, &crate::startup::panic_text(info.payload())) {
-        recover_window(&why);
+    recover_window(take_painter_recovery(Some(why), file, &crate::startup::panic_text(info.payload())));
+}
+
+fn take_painter_recovery(why: Option<String>, file: &str, message: &str) -> Option<(String, WindowRecovery)> {
+    if lost_painter_panic(file, message) {
+        return take_recovery(why);
     }
+    None
 }
 
 fn lost_painter_panic(file: &str, message: &str) -> bool {
@@ -110,13 +166,13 @@ fn lost_painter_panic(file: &str, message: &str) -> bool {
 
 fn handoff(why: &str, window: WindowRecovery) -> ! {
     crate::startup::line(&format!("reopening in a fresh process after graphics device loss ({why})"));
-    let Snapshot { files, shot, checkpoints, unavailable } = window.snapshot;
     crate::startup::lost_mid_session();
-    let shot = shot.as_ref().map(|(path, width)| (path.as_path(), *width));
     let (replacement, failures) = save_and_replace(
-        checkpoints,
-        unavailable,
-        || crate::startup::replace_lost_window(&files, shot),
+        window.snapshot,
+        |snapshot| {
+            let shot = snapshot.shot.as_ref().map(|(path, width)| (path.as_path(), *width));
+            crate::startup::replace_lost_window(&snapshot.files, shot)
+        },
         window.finish_session,
     );
     match replacement {
@@ -132,22 +188,12 @@ fn handoff(why: &str, window: WindowRecovery) -> ! {
 }
 
 fn save_and_replace<T>(
-    checkpoints: Vec<anicraft_engine::recovery::Checkpoint>,
-    unavailable: usize,
-    replace: impl FnOnce() -> std::io::Result<T>,
+    mut snapshot: Snapshot,
+    replace: impl FnOnce(&Snapshot) -> std::io::Result<T>,
     finish_session: impl FnOnce(),
 ) -> (std::io::Result<T>, usize) {
-    let mut failures = unavailable;
-    if unavailable != 0 {
-        crate::startup::line(&format!("no graphics recovery writer for {unavailable} modified document(s)"));
-    }
-    for checkpoint in checkpoints {
-        if let Err(error) = checkpoint.flush() {
-            failures += 1;
-            crate::startup::line(&format!("could not flush a graphics recovery copy: {error}"));
-        }
-    }
-    let replacement = replace();
+    let failures = snapshot.flush();
+    let replacement = replace(&snapshot);
     // Also finish if spawning failed. This was still a controlled exit, and saved copies
     // will be available on the next manual start.
     finish_session();
@@ -420,6 +466,134 @@ mod tests {
     }
 
     #[test]
+    fn a_completed_deferred_stroke_is_checkpointed_in_a_clean_saved_tab() {
+        use anicraft_engine::{Session, format, geom::Vec2, recovery};
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!("anicraft-gpu-deferred-ink-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        crate::platform::set_recovery_dir_for_tests(Some(dir.clone()));
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_context(&ctx, Session::default(), Some(dir.join("shot.png")));
+        crate::platform::set_recovery_dir_for_tests(None);
+        let original = dir.join("saved.anicraft");
+        app.run("file.save", json!({"path": original})).unwrap();
+        let before = app.s.doc.clone();
+        let id = app.recovery.doc.id().unwrap();
+
+        app.tool = crate::app::Tool::Brush;
+        app.s.style.object_drawing = true;
+        app.brush_samples = (0..crate::ink::DEFER_SAMPLES).map(|i| (Vec2::new(10.0 + i as f32, 20.0), None)).collect();
+        crate::brushtool::commit(&mut app, &ctx, crate::pathtools::Xf { origin: egui::Pos2::ZERO, zoom: 1.0 });
+        assert_eq!(app.ink.len(), 1, "the completed stroke still belongs to the deferred queue");
+        assert!(!app.s.is_dirty());
+
+        begin_window(&app, || {});
+        prepare_paint(&app);
+        let (_, mut window) = take_recovery(Some("confirmed device loss".into())).unwrap();
+        assert_eq!(window.snapshot.flush(), 0);
+        assert!(window.snapshot.files.is_empty(), "reopening the saved file alone would lose the stroke");
+        let recovered = format::load(&recovery::document_path(&dir, &id)).unwrap();
+        let recovered = Session::new(recovered);
+        assert_eq!(recovered.visible_elements().len(), 1);
+        assert_eq!(format::load(&original).unwrap(), before);
+        drop(app);
+        assert_eq!(recovery::load(&dir, &id).unwrap().1.original, Some(original));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn painter_handoff_replays_pending_ink_in_order_without_waiting_during_frames() {
+        use anicraft_engine::{Session, cmds_brush::{PaintMode, stroke_request}, format, geom::Vec2, recovery};
+        use serde_json::json;
+
+        let dir = std::env::temp_dir().join(format!("anicraft-gpu-painter-ink-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        crate::platform::set_recovery_dir_for_tests(Some(dir.clone()));
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_context(&ctx, Session::default(), Some(dir.join("shot.png")));
+        crate::platform::set_recovery_dir_for_tests(None);
+
+        let parked = app.recovery.doc.id().unwrap();
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10})).unwrap();
+        let parked_doc = app.s.doc.clone();
+        app.request("file.new", json!({}));
+        let active = app.recovery.doc.id().unwrap();
+        app.run("scene.new", json!({"name": "Ink"})).unwrap();
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10, "object": true})).unwrap();
+        app.run("modify.convert_to_symbol", json!({"name": "Brush target"})).unwrap();
+        app.run("symbol.edit", json!({})).unwrap();
+        app.run("timeline.insert_frame", json!({"count": 2, "advance": true})).unwrap();
+        assert!(app.s.editing_symbol().is_some() && app.s.frame > 0);
+        let before = app.s.doc.clone();
+        let before_shapes = app.s.visible_elements().len();
+        let before_undo = app.s.history_len();
+        let origin = app.s.origin;
+        app.s.style.object_drawing = true;
+        app.tool = crate::app::Tool::Brush;
+
+        let mut queue = |y, color| {
+            let samples: Vec<_> = (0..crate::ink::DEFER_SAMPLES).map(|i| (Vec2::new(10.0 + i as f32, y), None)).collect();
+            let params = json!({"points": crate::brushtool::points(&samples), "color": color});
+            assert!(crate::ink::defer(&mut app, &ctx, &samples, &params, PaintMode::Normal));
+            let request = stroke_request(&app.s, &params).unwrap();
+            (crate::ink::control_trace_for_tests(app.ink.last_mut().unwrap()), request)
+        };
+        let (running, first) = queue(40.0, "#cc0000");
+        let (ready, second) = queue(60.0, "#00cc00");
+        ready.send(second.prepare()).unwrap();
+        drop(ready);
+        let (failed, _) = queue(80.0, "#0000cc");
+        drop(failed);
+        let (release, gate) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            // A timeout only prevents a regression that waits for the trace from hanging the
+            // suite. The assertions check the queue, with no frame-time threshold.
+            let _ = gate.recv_timeout(Duration::from_secs(30));
+            let _ = running.send(first.prepare());
+        });
+
+        begin_window(&app, || {});
+        let mut frame = ctx.run_ui(egui::RawInput::default(), |ui| crate::ink::frame(&mut app, ui.ctx()));
+        frame.textures_delta.clear();
+        prepare_paint(&app);
+        assert_eq!(app.ink.len(), 3);
+        assert_eq!(app.s.doc, before);
+
+        let confirmed = || Some("confirmed device loss".into());
+        let panic = "Failed to create staging buffer for index data.";
+        assert!(take_painter_recovery(None, "src/renderer.rs", panic).is_none());
+        assert!(take_painter_recovery(confirmed(), "src/app.rs", "an unrelated panic").is_none());
+        let (_, window) = take_painter_recovery(confirmed(), "src/renderer.rs", panic).unwrap();
+        assert!(take_recovery(confirmed()).is_none(), "the paint snapshot is consumed once");
+        let (result, failures) = save_and_replace(window.snapshot, |_| {
+            let load = |id| format::load(&recovery::document_path(&dir, id)).unwrap();
+            assert_eq!(load(&parked), parked_doc);
+            Ok(load(&active))
+        }, window.finish_session);
+        assert_eq!(failures, 0);
+        let recovered = result.unwrap();
+        assert_eq!(app.s.doc, before, "the handoff did not paint into the live session");
+        assert_eq!(app.s.history_len(), before_undo);
+        assert_eq!(app.s.origin, origin);
+
+        release.send(()).unwrap();
+        worker.join().unwrap();
+        crate::ink::flush(&mut app);
+        assert_eq!(app.s.visible_elements().len(), before_shapes + 3);
+        assert_eq!(app.s.history_len(), before_undo + 3);
+        assert_eq!(recovered, app.s.doc, "recovery paints the same three strokes in the same order and symbol frame");
+
+        begin_window(&app, || {});
+        prepare_paint(&app);
+        let (_, mut window) = take_recovery(confirmed()).unwrap();
+        assert_eq!(window.snapshot.flush(), 0);
+        assert_eq!(format::load(&recovery::document_path(&dir, &active)).unwrap(), recovered, "a refreshed snapshot does not paint strokes twice");
+        drop(app);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn handoff_collects_dirty_active_and_parked_tabs_and_reopens_saved_tabs() {
         use anicraft_engine::{Session, doc::sample, recovery};
         use serde_json::json;
@@ -439,12 +613,9 @@ mod tests {
         let active = app.recovery.doc.id().unwrap();
         app.run("layer.new", json!({})).unwrap();
 
-        let snapshot = Snapshot::capture(&app);
+        let mut snapshot = Snapshot::capture(&app);
         assert_eq!(snapshot.files, [saved]);
-        assert_eq!(snapshot.unavailable, 0);
-        for checkpoint in snapshot.checkpoints {
-            checkpoint.flush().unwrap();
-        }
+        assert_eq!(snapshot.flush(), 0);
         let load = |id| anicraft_engine::format::load(&recovery::document_path(&dir, id)).unwrap();
         assert_eq!(load(&parked), parked_doc);
         assert_eq!(load(&active), app.s.doc);
@@ -474,9 +645,8 @@ mod tests {
         let good = original.checkpoint(&latest, None).unwrap();
 
         let (spawned, failures) = save_and_replace(
-            vec![broken, good],
-            0,
-            || -> std::io::Result<()> {
+            Snapshot { checkpoints: vec![broken, good], ..Snapshot::default() },
+            |_| -> std::io::Result<()> {
                 assert_eq!(anicraft_engine::format::load(&recovery::document_path(&dir, original.id())).unwrap(), latest);
                 std::process::Command::new(root.join("missing exe")).spawn().map(|_| ())
             },

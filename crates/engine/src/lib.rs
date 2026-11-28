@@ -546,6 +546,7 @@ pub struct Floating {
 /// at once (the parts must be elements to be selected) and records no undo step. It is taken
 /// back as soon as the selection lets go of its pieces with nothing else changed; the first edit
 /// that uses it records one step from before the cut.
+#[derive(Clone)]
 struct Provisional {
     /// Before the cut.
     before: history::Snapshot,
