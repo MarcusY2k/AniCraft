@@ -344,6 +344,7 @@ impl NativeMenu {
                         Some((key, modifiers)) => {
                             ctx.input_mut(|i| i.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }));
                             // The key runs later in this frame; what was chosen after it waits for the next one, in order.
+                            ctx.request_repaint();
                             break;
                         }
                         None => {
