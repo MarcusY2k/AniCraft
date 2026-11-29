@@ -165,6 +165,11 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// Only a copy with a session lock or description beside it belongs to recovery.
+fn has_recovery_marker(dir: &Path, id: &str) -> bool {
+    file(dir, id, "lock").is_file() || file(dir, id, "json").is_file()
+}
+
 /// Timings of one autosave, for the performance budget.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WriteStats {
@@ -181,8 +186,7 @@ pub fn write(dir: &Path, id: &str, doc: &Document, meta: &RecoveryMeta) -> Resul
         return Err(EngineError::State(format!("{} is the document itself; autosave never writes over it", target.display())));
     }
     // A file there that isn't a recovery copy (no lock or description beside it) is someone's.
-    let ours = file(dir, id, "lock").is_file() || file(dir, id, "json").is_file();
-    if target.exists() && !ours {
+    if target.exists() && !has_recovery_marker(dir, id) {
         return Err(EngineError::State(format!("{} is not an autosave; autosave never writes over it", target.display())));
     }
     let t = Instant::now();
@@ -250,8 +254,7 @@ pub fn scan(dir: &Path, own: Option<&str>) -> Vec<Entry> {
             let id = name.to_str()?.strip_suffix(".anicraft")?.to_string();
             // Ours only: a session's lock or description sits beside its copy (a document the
             // user saved into this folder has neither).
-            let ours = file(dir, &id, "lock").is_file() || file(dir, &id, "json").is_file();
-            if !valid_id(&id) || !ours || own == Some(id.as_str()) || is_live(dir, &id) {
+            if !valid_id(&id) || !has_recovery_marker(dir, &id) || own == Some(id.as_str()) || is_live(dir, &id) {
                 return None;
             }
             let bytes = e.metadata().ok().filter(|m| m.is_file())?.len();
@@ -270,7 +273,7 @@ pub fn find(dir: &Path, id: &str) -> Result<Entry> {
         return Err(EngineError::State("that document is open in another AniCraft window; it is still being autosaved there".into()));
     }
     let document = document_path(dir, id);
-    let ours = file(dir, id, "lock").is_file() || file(dir, id, "json").is_file();
+    let ours = has_recovery_marker(dir, id);
     let bytes = std::fs::metadata(&document).ok().filter(|m| ours && m.is_file()).ok_or_else(|| EngineError::State(format!("no autosaved document '{id}' in {}", dir.display())))?.len();
     Ok(Entry { session: id.to_string(), document, meta: read_meta(dir, id), bytes })
 }
@@ -370,6 +373,8 @@ pub struct Checkpoint {
     tx: Weak<Sender<Job>>,
     doc: Box<Document>,
     original: Option<PathBuf>,
+    dir: PathBuf,
+    id: String,
 }
 
 impl Checkpoint {
@@ -386,6 +391,22 @@ impl Checkpoint {
             .send(Job::Checkpoint { doc: self.doc, original: self.original, done })
             .map_err(|_| EngineError::State("the recovery writer stopped".into()))?;
         result.recv().map_err(|_| EngineError::State("the recovery write did not finish".into()))?
+    }
+
+    /// Flush before restarting, and report whether the replacement can offer a readable copy.
+    /// A failed write may leave an earlier copy intact, or publish the document before its
+    /// description fails. The live session's lock still prevents other processes from opening it.
+    pub fn flush_for_restart(self) -> (Result<WriteStats>, bool) {
+        let (dir, id, original) = (self.dir.clone(), self.id.clone(), self.original.clone());
+        let result = self.flush();
+        let available = result.is_ok() || {
+            let target = document_path(&dir, &id);
+            !original.as_deref().is_some_and(|path| same_file(path, &target))
+                && has_recovery_marker(&dir, &id)
+                && std::fs::symlink_metadata(&target).is_ok_and(|meta| meta.is_file())
+                && format::load(&target).is_ok()
+        };
+        (result, available)
     }
 }
 
@@ -443,10 +464,13 @@ impl Autosaver {
     }
 
     pub fn checkpoint(&self, doc: &Document, original: Option<&Path>) -> Option<Checkpoint> {
+        let lock = self.lock.as_ref()?;
         Some(Checkpoint {
             tx: Arc::downgrade(self.tx.as_ref()?),
             doc: Box::new(doc.clone()),
             original: original.map(Path::to_path_buf),
+            dir: lock.dir.clone(),
+            id: lock.id.clone(),
         })
     }
 
@@ -556,11 +580,13 @@ mod tests {
         assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), latest);
         // The checkpoint uses the writer's ordinary safeguards and reports a refusal without
         // replacing the good copy.
-        assert!(saver.checkpoint(&sample::demo(), Some(&document_path(&dir, &id))).unwrap().flush().is_err());
+        let (refused, available) = saver.checkpoint(&sample::demo(), Some(&document_path(&dir, &id))).unwrap().flush_for_restart();
+        assert!(refused.is_err() && !available, "never offer the user's original as a recovery copy");
         assert_eq!(format::load(&document_path(&dir, &id)).unwrap(), latest);
         let abandoned = saver.checkpoint(&latest, None).unwrap();
         saver.finish(Some((latest.clone(), None)));
-        assert!(abandoned.flush().is_err());
+        let (stopped, available) = abandoned.flush_for_restart();
+        assert!(stopped.is_err() && available, "keep the earlier copy even if the writer stopped");
         assert_eq!(load(&dir, &id).unwrap().0, latest);
     }
 

@@ -14,11 +14,14 @@ through the failed renderer can itself fail, before the existing close-and-reope
 
 * A confirmed window-device loss uses a fresh desktop process. Hold the latest tab snapshots
   across the call to the painter, so a panic there after a confirmed loss can use the same handoff.
+  The device-lost callback publishes confirmation atomically so the panic hook can read it
+  without waiting on the graphics-health mutex.
   Uncaptured errors, a stuck surface, intentional device destruction and unrelated panics keep
   their existing paths.
 * Queue each dirty tab's snapshot on its own autosave worker and wait for the result. Report
-  failures in the startup log and continue with the copies that succeeded. The replacement can
-  reopen clean tabs backed by saved files. The existing Recover window offers unsaved copies.
+  failures in the startup log. The replacement reopens saved files for clean tabs and for
+  modified tabs without a usable recovery copy. The existing Recover window offers the copies
+  that remain available, including a readable copy whose description could not be written.
   Keep the active tab's completed, deferred Brush strokes (ADR 0129) with its snapshot. Only
   during handoff, replay them in order into the recovery copy using their captured editing
   context. Normal frames keep tracing asynchronously, and the replay needs neither the live
