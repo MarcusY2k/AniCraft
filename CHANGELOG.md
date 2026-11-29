@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* **A first-use hint that a fill and its outline are separate pieces** (#343, backlog P-017):
+  the first time a click with the Selection tool takes one piece of merged drawing that has
+  others joined to it, the status bar says that a double-click selects them all. It is said
+  once; a preference remembers it.
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:
