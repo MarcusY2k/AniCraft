@@ -342,7 +342,9 @@ impl NativeMenu {
                     let key = if *act == Act::Quit { None } else { as_key(&slot.keys, mods).or_else(|| field.then(|| chord(&slot.keys)).flatten()) };
                     match key {
                         Some((key, modifiers)) => {
-                            ctx.input_mut(|i| i.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }))
+                            ctx.input_mut(|i| i.events.push(egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }));
+                            // The key runs later in this frame; what was chosen after it waits for the next one, in order.
+                            break;
                         }
                         None => {
                             let act = act.clone();
