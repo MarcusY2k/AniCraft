@@ -1755,6 +1755,11 @@ fn multi_scene_and_large_library_media_class_references_import() {
     c.extend(0u32.to_le_bytes()); // Flash 8 pre-payload marker = 0
     c.extend([0x03, 0x01, 0x32, 0x01, 0, 0, 0, 0]);
 
+    // Verify `media_at` decoded the Flash 8 tail (flags 0x0107 + pre-payload marker 0) and set `kind`.
+    let (items, _) = super::library::media_items(&c, |_| true);
+    let media2 = items.iter().find(|i| i.stream == "Media 2").expect("Media 2 item found");
+    assert_eq!(media2.kind, Some(super::library::MediaKind::Bitmap), "tail must decode kind without falling back to payload sniffing");
+
     let bitmap = bitmap_payload(2, 1, &[255, 255, 0, 0, 128, 128, 128, 128]);
     let bytes = write(&[
         ("Contents", c),
