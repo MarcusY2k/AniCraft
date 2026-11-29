@@ -1316,9 +1316,10 @@ impl Session {
     }
 
     /// [`Session::selected_elements_mut`] for the properties an instance keeps however it is
-    /// placed (colour effect, blending, filters). On an armature layer (ADR 0084) the selected
-    /// members are edited in place on every pose of the armature, so the property holds as the
-    /// armature moves and the bones and poses are untouched; elsewhere, as any edit.
+    /// placed (colour effect, blending, filters, looping, swapped symbol). On an armature layer
+    /// (ADR 0084) the selected members are edited in place on every pose of the armature, so the
+    /// property holds as the armature moves and the bones and poses are untouched; elsewhere, as
+    /// any edit.
     pub(crate) fn selected_props_mut(&mut self) -> Result<Vec<&mut Element>> {
         let on_armature = self.timeline().layer(self.layer).is_some_and(|l| l.kind == LayerKind::Armature);
         if !on_armature {

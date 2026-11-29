@@ -870,6 +870,14 @@ pub fn instance_start(layer: &Layer, frame: u32, id: ElementId, symbol: SymbolId
     start
 }
 
+/// The frame a graphic symbol instance counts its offset from: on an armature layer (ADR 0084)
+/// every pose keyframe shares the member's looping and first frame, so the run starts where the
+/// member appeared ([`instance_start`]) instead of resetting at each pose keyframe; elsewhere it
+/// is the covering keyframe's start (`kf_start`).
+pub fn graphic_start(layer: &Layer, frame: u32, kf_start: u32, id: ElementId, symbol: SymbolId) -> u32 {
+    if layer.kind == LayerKind::Armature { instance_start(layer, frame, id, symbol) } else { kf_start }
+}
+
 /// Most lines of a guide layer that are looked at when joining them into one path.
 const MAX_GUIDE_LINES: usize = 512;
 
@@ -1232,7 +1240,7 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             let len = sym.timeline.frame_count();
             let local = match (sym.kind, &child) {
                 // A graphic keeps step with this timeline: loop mode and first frame apply.
-                (SymbolKind::Graphic, _) => loop_mode.local_frame(frame.saturating_sub(kf_start), *first_frame, len),
+                (SymbolKind::Graphic, _) => loop_mode.local_frame(frame.saturating_sub(graphic_start(layer, frame, kf_start, el.id, *symbol)), *first_frame, len),
                 // In the player, movie clips and buttons are where it has them.
                 (SymbolKind::MovieClip, Some(c)) => c.state.clip_frame(&c.path, len),
                 (SymbolKind::Button, Some(c)) => c.state.button_frame(&c.path, len),

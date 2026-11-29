@@ -803,8 +803,8 @@ fn set_loop(s: &mut Session, p: &Value) -> Result<Value> {
     if mode.is_none() && first.is_none() {
         return Err(EngineError::Param("pass 'loop' and/or 'first_frame'".into()));
     }
-    let mut n = 0;
-    for e in s.selected_elements_mut()? {
+    let mut seen: HashSet<ElementId> = HashSet::new();
+    for e in s.selected_props_mut()? {
         if let ElementKind::Symbol { loop_mode, first_frame, .. } = &mut e.kind {
             if let Some(m) = mode {
                 *loop_mode = m;
@@ -812,13 +812,13 @@ fn set_loop(s: &mut Session, p: &Value) -> Result<Value> {
             if let Some(f) = first {
                 *first_frame = f.min(crate::MAX_FRAME);
             }
-            n += 1;
+            seen.insert(e.id);
         }
     }
-    if n == 0 {
+    if seen.is_empty() {
         return Err(EngineError::State("select a symbol instance first".into()));
     }
-    Ok(json!({"instances": n}))
+    Ok(json!({"instances": seen.len()}))
 }
 
 /// A symbol's kind, for every instance of it: a graphic keeps step with the timeline it is
