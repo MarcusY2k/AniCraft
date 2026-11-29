@@ -21,7 +21,11 @@ through the failed renderer can itself fail, before the existing close-and-reope
 * Queue each dirty tab's snapshot on its own autosave worker and wait for the result. Report
   failures in the startup log. The replacement reopens saved files for clean tabs and for
   modified tabs without a usable recovery copy. The existing Recover window offers the copies
-  that remain available, including a readable copy whose description could not be written.
+  that remain available after the original session releases its resources. A surviving
+  document keeps its existing `.lock` file as a recovery marker, even if writing its
+  description failed. The exclusive OS lock is released, so the replacement can offer the
+  copy without offering files owned by live sessions. If no description was ever written,
+  Restore opens the recovered work as untitled, so Save asks for a filename.
   Keep the active tab's completed, deferred Brush strokes (ADR 0129) with its snapshot. Only
   during handoff, replay them in order into the recovery copy using their captured editing
   context. Normal frames keep tracing asynchronously, and the replay needs neither the live

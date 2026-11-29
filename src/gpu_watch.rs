@@ -619,17 +619,38 @@ mod tests {
         app.run("file.save", json!({"path": original})).unwrap();
         let saved = app.s.doc.clone();
         let id = app.recovery.doc.id().unwrap();
-        // Document publication can succeed even if its description cannot be replaced.
-        std::fs::create_dir(copies.join(format!("{id}.json"))).unwrap();
+        // Block the first description write without leaving a description marker.
+        std::fs::create_dir(copies.join(format!("{id}.json.tmp"))).unwrap();
         app.run("draw.rect", json!({"x": 10, "y": 15, "w": 20, "h": 25})).unwrap();
         let dirty = app.s.doc.clone();
 
-        let mut snapshot = Snapshot::capture(&app);
-        assert_eq!(snapshot.flush(), 1);
-        assert!(snapshot.files.is_empty());
-        assert_eq!(format::load(&original).unwrap(), saved);
+        let (replacement, failures) = save_and_replace(
+            Snapshot::capture(&app),
+            |snapshot| Ok(snapshot.files.clone()),
+            || {},
+        );
+        assert_eq!(failures, 1);
+        assert!(replacement.unwrap().is_empty(), "a usable checkpoint suppresses the saved-file fallback");
+        assert!(!copies.join(format!("{id}.json")).exists());
+        assert_eq!(format::load(&recovery::document_path(&copies, &id)).unwrap(), dirty);
+        assert!(recovery::is_live(&copies, &id));
+        assert!(recovery::scan(&copies, None).is_empty());
+        crate::tabs::finish_all(&mut app, false);
         drop(app);
+        assert!(!recovery::is_live(&copies, &id));
+
+        crate::platform::set_recovery_dir_for_tests(Some(copies.clone()));
+        let mut successor = crate::app::App::with_context(&egui::Context::default(), Session::default(), Some(dir.join("shot.png")));
+        crate::platform::set_recovery_dir_for_tests(None);
+        assert!(successor.recovery.show);
+        assert_eq!(successor.recovery.found, [recovery::find(&copies, &id).unwrap()]);
         assert_eq!(recovery::load(&copies, &id).unwrap().0, dirty);
+        successor.request("file.recover", json!({"dir": copies, "session": id}));
+        assert_eq!(successor.s.doc, dirty);
+        assert!(successor.s.is_dirty() && successor.s.path.is_none());
+        assert_eq!(successor.tabs.len(), 1);
+        assert_eq!(format::load(&original).unwrap(), saved);
+        drop(successor);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

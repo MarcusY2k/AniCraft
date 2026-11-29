@@ -609,7 +609,7 @@ mod tests {
 
     #[test]
     fn native_handoff_releases_the_profile_and_publishes_recovery_without_unwinding() {
-        use anicraft_engine::{doc::sample, recovery::{self, Autosaver, SessionLock}};
+        use anicraft_engine::{doc::sample, format, recovery::{self, Autosaver, SessionLock}};
         use crate::nightly_session::Session;
         use std::process::{Child, Command, Stdio};
         use std::time::{Duration, Instant};
@@ -627,7 +627,7 @@ mod tests {
             let deadline = Instant::now() + Duration::from_secs(20);
             loop {
                 if let Some(status) = child.try_wait().unwrap() {
-                    assert!(status.success(), "{status}");
+                    assert_eq!(status.code(), Some(1), "{status}");
                     return;
                 }
                 if Instant::now() >= deadline {
@@ -644,12 +644,20 @@ mod tests {
                 let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
                 let health = Session::begin(Some(&root), "parent", None).unwrap().unwrap();
                 let recovery = root.join("Recovery");
+                let described = Autosaver::start(SessionLock::acquire(&recovery).unwrap()).unwrap();
+                described.checkpoint(&sample::demo(), None).unwrap().flush().unwrap();
                 let saver = Autosaver::start(SessionLock::acquire(&recovery).unwrap()).unwrap();
-                saver.checkpoint(&sample::demo(), None).unwrap().flush().unwrap();
+                let id = saver.id();
+                std::fs::create_dir(recovery.join(format!("{id}.json.tmp"))).unwrap();
+                let (result, available) = saver.checkpoint(&sample::demo(), None).unwrap().flush_for_restart();
+                assert!(result.is_err() && available);
+                assert!(!recovery.join(format!("{id}.json")).exists());
+                assert_eq!(format::load(&recovery::document_path(&recovery, id)).unwrap(), sample::demo());
+                assert!(recovery::scan(&recovery, None).is_empty());
                 let _replacement = process("replacement", &root).env(REOPEN_PIPE, "dx12").stdin(Stdio::piped()).spawn().unwrap();
                 health.finish(false).unwrap();
                 // Deliberately skip dropping the autosaver, just as the losing window does.
-                std::process::exit(0);
+                std::process::exit(i32::from(result.is_err()));
             }
             Ok("replacement") => {
                 let root = PathBuf::from(std::env::var_os(ROOT).unwrap());
@@ -659,9 +667,14 @@ mod tests {
                     let health = Session::begin(Some(&root), "child", None).unwrap().unwrap();
                     assert!(!health.previous_unclean());
                     let recovery = root.join("Recovery");
+                    recovery::prune(&recovery);
                     let entries = recovery::scan(&recovery, None);
-                    assert_eq!(entries.len(), 1);
-                    assert_eq!(recovery::load(&recovery, &entries[0].session).unwrap().0, sample::demo());
+                    assert_eq!(entries.len(), 2);
+                    assert_eq!(entries.iter().filter(|entry| !recovery.join(format!("{}.json", entry.session)).exists()).count(), 1);
+                    for entry in entries {
+                        assert_eq!(recovery::find(&recovery, &entry.session).unwrap(), entry);
+                        assert_eq!(recovery::load(&recovery, &entry.session).unwrap().0, sample::demo());
+                    }
                     health.finish(false).unwrap();
                 };
                 let passed = std::panic::catch_unwind(result).is_ok();
