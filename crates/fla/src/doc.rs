@@ -659,9 +659,10 @@ fn element(graph: &Graph, n: usize, ctx: &mut Ctx, out: &mut Vec<Arc<Element>>, 
             }
         }
         Some(Node::Text(t)) => {
-            // Charged by its characters as well: laying a text out costs by its length, and
-            // references may place one long record many times over.
-            if !spend_n(ctx, t.runs.iter().map(|r| r.text.len()).sum()) {
+            // Charged by its characters and filters as well: laying a text out and converting
+            // its filter list cost by their lengths, and references may place one record many times.
+            let cost = t.runs.iter().map(|r| r.text.len()).sum::<usize>().saturating_add(t.filters.len());
+            if !spend_n(ctx, cost) {
                 return;
             }
             let id = ElementId(ctx.doc.alloc_id());
@@ -820,7 +821,11 @@ fn instance(inst: &archive::InstanceRec, ctx: &mut Ctx) -> Option<Element> {
     } else if inst.track_as_menu {
         ctx.report.skip("button track-as-menu settings (left out)");
     }
-    let filters: Vec<FilterEntry> = inst.filters.iter().map(filter_entry).collect();
+    let filters: Vec<FilterEntry> = if !inst.filters.is_empty() && !spend_n(ctx, inst.filters.len()) {
+        Vec::new()
+    } else {
+        inst.filters.iter().map(filter_entry).collect()
+    };
     for _ in &filters {
         ctx.report.keep("filters");
     }
