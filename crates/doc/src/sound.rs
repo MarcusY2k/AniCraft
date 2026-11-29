@@ -549,7 +549,9 @@ impl<'a> Layout<'a> {
         let g_start = u64::from(crate::graphic_start(layer, frame32(pa), k.start, el.id, *symbol)).min(pa);
         let g_enters = if layer.kind == LayerKind::Armature { pa == g_start || (pa == st.l0 && st.enters) } else { enters };
         match (sym.kind, loop_mode) {
-            (SymbolKind::Graphic, LoopMode::Loop) => self.looped(tl, g, (first + (pa - g_start)) % len, n, len, g_enters, gain, depth),
+            // Advancing on, a looping or still-playing graphic reaches a new frame at a pose keyframe,
+            // so that frame is entered; only a held frame (single frame, a finished play once) is not.
+            (SymbolKind::Graphic, LoopMode::Loop) => self.looped(tl, g, (first + (pa - g_start)) % len, n, len, enters || g_enters, gain, depth),
             (SymbolKind::Graphic, LoopMode::PlayOnce) => {
                 // Plays to its last frame, then holds it.
                 // An armature member carries on across pose keyframes (ADR 0084): past its end it only
@@ -559,7 +561,7 @@ impl<'a> Layout<'a> {
                 } else {
                     let lf = (first + (pa - g_start)).min(len - 1);
                     let run = (len - lf).min(n);
-                    self.timeline(tl, child(lf, run, true, g_enters, g), depth + 1);
+                    self.timeline(tl, child(lf, run, true, enters || g_enters, g), depth + 1);
                     if n > run {
                         self.timeline(tl, child(len - 1, n - run, false, false, g + run), depth + 1);
                     }
