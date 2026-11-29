@@ -1148,7 +1148,7 @@ fn graphic_loop_rows(app: &mut App, ui: &mut egui::Ui, loop_mode: anicraft_engin
     });
     let mut first = u64::from(first_frame) + 1;
     row(ui, tr!("First frame"), |ui| {
-        let r = ui.add(egui::DragValue::new(&mut first).range(1..=u64::from(frames.max(1))).speed(0.2)).named(tr!("First frame"));
+        let r = ui.add(egui::DragValue::new(&mut first).range(1..=u64::from(frames.max(1))).clamp_existing_to_range(false).speed(0.2)).named(tr!("First frame"));
         if r.changed() {
             live(app, tr_noop!("First frame"), "element.set_loop", json!({"first_frame": first.saturating_sub(1)}));
         }
