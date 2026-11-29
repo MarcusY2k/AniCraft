@@ -5050,7 +5050,7 @@ impl App {
             }
         }
         if let Some(g) = &self.move_ghost
-            && (!stage::is_move_drag(self.drag) || self.tool != self.last_tool || self.playing || self.s.frame != g.frame)
+            && (!stage::is_move_drag(self.drag) || self.tool != self.last_tool || self.playing || self.s.scene != g.scene || self.s.frame != g.frame)
         {
             if self.tool != self.last_tool && stage::is_move_drag(self.drag) {
                 self.s.end_gesture();

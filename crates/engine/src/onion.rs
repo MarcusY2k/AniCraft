@@ -37,6 +37,8 @@ static NEXT_GHOST_ID: AtomicU64 = AtomicU64::new(1);
 pub struct MoveGhost {
     /// Unique id for render-cache keying (equal ids mean the same press snapshot).
     pub id: u64,
+    /// Scene the drag began in.
+    pub scene: usize,
     /// Playhead frame when the drag began.
     pub frame: u32,
     /// Selected elements as they were at press, with their layers (`Arc`-shared).
@@ -645,7 +647,7 @@ impl Session {
         if ghost_dl.items.is_empty() {
             return None;
         }
-        Some(MoveGhost { id: NEXT_GHOST_ID.fetch_add(1, Ordering::Relaxed), frame: self.frame, elements, display_list: Arc::new(ghost_dl) })
+        Some(MoveGhost { id: NEXT_GHOST_ID.fetch_add(1, Ordering::Relaxed), scene: self.scene, frame: self.frame, elements, display_list: Arc::new(ghost_dl) })
     }
 
     /// Faint press-position snapshot of Edit Multiple Frames' selection across `first..=last`
@@ -674,7 +676,7 @@ impl Session {
         if ghost_dl.items.is_empty() {
             return None;
         }
-        Some(MoveGhost { id: NEXT_GHOST_ID.fetch_add(1, Ordering::Relaxed), frame: self.frame, elements, display_list: Arc::new(ghost_dl) })
+        Some(MoveGhost { id: NEXT_GHOST_ID.fetch_add(1, Ordering::Relaxed), scene: self.scene, frame: self.frame, elements, display_list: Arc::new(ghost_dl) })
     }
 }
 
