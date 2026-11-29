@@ -631,6 +631,8 @@ pub struct App {
     /// Window › Movie Explorer, the Library dock's other tab (ADR 0058).
     pub explorer: crate::movie_explorer::ExplorerView,
     pub actions: crate::actions_panel::State,
+    /// The script navigator beside the script editor (#719).
+    pub script_nav: crate::script_navigator::View,
     /// Control › Test Movie: the movie playing in its own window.
     pub test_movie: Option<crate::test_movie::TestMovie>,
     /// Edit Envelope: a keyframe sound's volume per channel, in its own window (ADR 0039).
@@ -972,6 +974,7 @@ impl App {
             video_failed: None,
             explorer: Default::default(),
             actions: crate::actions_panel::State::default(),
+            script_nav: Default::default(),
             test_movie: None,
             envelope: None,
             ease: None,
@@ -4484,6 +4487,7 @@ impl App {
             crate::warp_tool::consume_keys(self, ctx);
         }
         crate::library::consume_keys(self, ctx);
+        crate::script_navigator::consume_keys(self, ctx);
         crate::ease_editor::consume_keys(self, ctx);
         let mut fire: Vec<&'static str> = Vec::new();
         let mut tool = None;

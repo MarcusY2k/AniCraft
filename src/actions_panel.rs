@@ -109,7 +109,38 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
                 ui.label(text(Type::Caption, tr!("Select one button or movie clip instance on the stage to give it events (a graphic can't have them: set its symbol's Type in Properties). An input text field has a change event.")));
             }
         },
-        (Tab::Frame, _) => frame_tab(app, ui),
+        (Tab::Frame, _) => frame_with_navigator(app, ui),
+    }
+}
+
+/// Panel width from which the script navigator sits beside the Frame tab; narrower, above it.
+const NAVIGATOR_BESIDE: f32 = 520.0;
+/// The navigator's width beside the Frame tab, and its height above it.
+const NAVIGATOR_W: f32 = 210.0;
+const NAVIGATOR_H: f32 = 150.0;
+
+/// The Frame tab with the script navigator (#719): a tree of every script in the document
+/// beside it, or above it in a narrow panel (ADR 0087).
+fn frame_with_navigator(app: &mut App, ui: &mut egui::Ui) {
+    if ui.available_width() >= NAVIGATOR_BESIDE {
+        let room = ui.available_height().clamp(NAVIGATOR_H, 480.0);
+        ui.horizontal_top(|ui| {
+            ui.allocate_ui_with_layout(egui::vec2(NAVIGATOR_W, room), egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.label(text(Type::Heading, tr!("Scripts")));
+                crate::script_navigator::show(app, ui, room - 24.0);
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                app.script_nav.editor = Some(ui.make_persistent_id("act_script_editor"));
+                frame_tab(app, ui);
+            });
+        });
+    } else {
+        crate::theme::section(ui, "act_navigator", crate::theme::Section::Rule, tr!("Scripts"), None, |ui| crate::script_navigator::show(app, ui, NAVIGATOR_H));
+        ui.scope(|ui| {
+            app.script_nav.editor = Some(ui.make_persistent_id("act_script_editor"));
+            frame_tab(app, ui);
+        });
     }
 }
 

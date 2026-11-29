@@ -99,6 +99,7 @@ mod remote;
 mod rich_edit;
 mod rulers;
 mod scale_grid;
+mod script_navigator;
 mod shape_envelope;
 mod shape_dialogs;
 mod sound;
@@ -768,6 +769,8 @@ mod layer_ui_tests;
 mod video_import_tests;
 #[cfg(test)]
 mod parenting_ui_tests;
+#[cfg(test)]
+mod script_navigator_tests;
 #[cfg(test)]
 mod tilt_ui_tests;
 #[cfg(test)]
