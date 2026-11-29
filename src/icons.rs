@@ -84,6 +84,8 @@ pub enum Icon {
     InsertFrame,
     InsertKeyframe,
     InsertBlankKeyframe,
+    Undo,
+    Redo,
     ClipStage,
     Plus,
     Trash,
@@ -100,7 +102,9 @@ pub enum Icon {
 
 impl Icon {
     #[cfg(test)]
-    pub const ALL: [Icon; 82] = [
+    pub const ALL: [Icon; 84] = [
+        Icon::Undo,
+        Icon::Redo,
         Icon::Lasso,
         Icon::PanelProperties,
         Icon::PanelSwatches,
@@ -292,6 +296,10 @@ impl Icon {
             Icon::InsertFrame => ("anicraft-insert-frame", false),
             Icon::InsertKeyframe => ("anicraft-insert-keyframe", false),
             Icon::InsertBlankKeyframe => ("anicraft-insert-blank-keyframe", false),
+            // Curved arrows turning back and forward (AniCraft originals, on Lucide's grid):
+            // the timeline's Undo and Redo buttons.
+            Icon::Undo => ("anicraft-undo", false),
+            Icon::Redo => ("anicraft-redo", false),
             // The stage with crop marks at its corners (AniCraft original, on Lucide's grid):
             // Clip Content Outside the Stage.
             Icon::ClipStage => ("anicraft-clip-stage", false),
@@ -374,6 +382,8 @@ static FILES: &[(&str, &str)] = &[
     ("anicraft-insert-frame", include_str!("../assets/icons/anicraft-insert-frame.svg")),
     ("anicraft-insert-keyframe", include_str!("../assets/icons/anicraft-insert-keyframe.svg")),
     ("anicraft-insert-blank-keyframe", include_str!("../assets/icons/anicraft-insert-blank-keyframe.svg")),
+    ("anicraft-undo", include_str!("../assets/icons/anicraft-undo.svg")),
+    ("anicraft-redo", include_str!("../assets/icons/anicraft-redo.svg")),
     ("anicraft-clip-stage", include_str!("../assets/icons/anicraft-clip-stage.svg")),
     ("anicraft-camera", include_str!("../assets/icons/anicraft-camera.svg")),
     ("anicraft-bone", include_str!("../assets/icons/anicraft-bone.svg")),

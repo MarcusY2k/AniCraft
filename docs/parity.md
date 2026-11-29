@@ -37,7 +37,7 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Colour | 8 | 1 | 2 | 2 |
 | Text | 9 | 4 | 5 | 2 |
 | Symbols and Library | 14 | 3 | 3 | 0 |
-| Timeline | 17 | 3 | 7 | 0 |
+| Timeline | 18 | 3 | 6 | 0 |
 | Tweens and the Motion Editor | 12 | 2 | 4 | 0 |
 | Bones and rigging | 8 | 2 | 3 | 0 |
 | Camera | 5 | 1 | 0 | 0 |
@@ -52,7 +52,7 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Accessibility | 4 | 2 | 1 | 0 |
 | Preferences and shortcuts | 6 | 2 | 0 | 1 |
 | Automation | 4 | 2 | 1 | 1 |
-| **All** | **203** | **55** | **63** | **27** |
+| **All** | **204** | **55** | **62** | **27** |
 
 The counts are of the rows below, so they weigh a small feature like a large one. The backlog,
 not this table, says what matters most.
@@ -260,7 +260,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Centre the playhead; scroll to the playhead | **partial** | The view follows the playhead; there is no Centre Frame button?. |
 | Split Audio on the timeline | **missing** | P-022 ([#502](https://github.com/storytold/anicraft/issues/502)). |
 | Paste and Overwrite Frames; Paste Motion | **missing** | P-041. |
-| Undo and redo buttons on the timeline | **missing** | P-050 ([#369](https://github.com/storytold/anicraft/issues/369)). Edit › Undo and the History panel do it. |
+| Undo and redo buttons on the timeline | **done** | In the bottom bar of the timeline ([#369](https://github.com/storytold/anicraft/issues/369)); Edit › Undo and Redo and the History panel also do it. |
 | Auto-keyframe while editing in a tween | **done** | |
 | Keyframe navigation (previous and next keyframe) | **done** | Control › Previous Keyframe and Next Keyframe (Alt+, and Alt+.), on the active layer; `all_layers` for any layer's. | yes (`timeline.prev_keyframe`, `timeline.next_keyframe`) |
 | Layer parenting view | **done** | [ADR 0113](adr/0113-layer-parenting.md). |
