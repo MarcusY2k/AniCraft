@@ -204,7 +204,7 @@ var n:int = 1; switch (n) { }"})).unwrap();
     let list = s.execute("script.list", &json!({"text": false})).unwrap();
     assert_eq!((list["frames"][0]["runs"].as_bool(), list["frames"][0]["problems"][0]["line"].as_u64()), (Some(false), Some(2)));
     // Plug-ins may read and write kept scripts, as they may actions.
-    for id in ["script.set", "script.clear", "script.list", "script.set_class", "script.check"] {
+    for id in ["script.set", "script.clear", "script.list", "script.set_class", "script.check", "script.format"] {
         assert!(crate::cmds_plugin::plugin_may_call(id).is_ok(), "{id}");
     }
 }
@@ -230,6 +230,37 @@ navigateToURL(new URLRequest(\"x\"));"})).unwrap();
     assert_eq!((v["runs"].as_bool(), v["problems"][0]["line"].as_u64()), (Some(false), Some(0)));
     assert!(s.execute("script.check", &json!({})).is_err());
     assert!(s.doc == before && s.undo_label().is_none());
+}
+
+#[test]
+fn script_format_reformats_the_script_in_place_in_one_undo_step() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    let messy = "if(x>3){trace(\"hi\");}else{trace(\"bye\");}";
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": messy})).unwrap();
+    let steps = s.history().undo_len();
+    let v = s.execute("script.format", &json!({"layer": layer, "frame": 0})).unwrap();
+    assert_eq!((v["changed"].as_u64(), v["runs"].as_bool()), (Some(1), Some(true)), "{v}");
+    assert_eq!(s.history().undo_len(), steps + 1, "one undo step");
+    assert_eq!(s.undo_label(), Some("Format Frame Script"));
+    let text = kept(&s, 0, 0).unwrap().1;
+    assert!(text.starts_with("if (x > 3) {") && text.contains("\n    trace(\"hi\");") && text.contains("} else {"), "{text:?}");
+    // Formatting the formatted script changes nothing, and records no step.
+    let steps = s.history().undo_len();
+    assert_eq!(s.execute("script.format", &json!({"layer": layer, "frame": 0})).unwrap()["changed"], 0);
+    assert_eq!(s.history().undo_len(), steps);
+    // An option reaches the formatter.
+    assert!(s.execute("script.format", &json!({"layer": layer, "frame": 0, "brace_next_line": true})).unwrap()["changed"] == 1);
+    assert!(kept(&s, 0, 0).unwrap().1.contains(")\n{"), "the brace moved to its own line");
+    // Undo restores the previous text byte for byte.
+    s.undo().unwrap();
+    assert!(kept(&s, 0, 0).unwrap().1.starts_with("if (x > 3) {"), "back to the same-line brace");
+    // A keyframe with no script, and a script in another language, are refused.
+    let spinner = s.doc.library.iter().find(|x| x.kind == SymbolKind::MovieClip).map(|x| x.id.0).unwrap();
+    let sym_layer = s.doc.symbol(SymbolId(spinner)).unwrap().timeline.layers[0].id.0;
+    assert!(s.execute("script.format", &json!({"symbol": spinner, "layer": sym_layer, "frame": 0})).is_err());
+    s.execute("script.set_language", &json!({"language": "actionscript1or2"})).unwrap();
+    assert!(s.execute("script.format", &json!({"layer": layer, "frame": 0})).is_err());
 }
 
 #[test]

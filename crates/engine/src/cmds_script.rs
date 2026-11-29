@@ -13,6 +13,7 @@
 use crate::cmds_actions::{Scope, keyframe_in};
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
+use anicraft_doc::actions::as3;
 use anicraft_doc::actions::as3::Problem;
 use anicraft_doc::actions::{self, CompileResult, FrameScript, Language, SourceScript};
 use anicraft_doc::player::{TimelineRef, link_problems};
@@ -28,6 +29,7 @@ pub fn specs() -> Vec<CommandSpec> {
         c("script.clear", "Clear Frame Script", "", None, "{symbol?, layer?, frame?} removes the keyframe's kept script (actions are left alone: actions.clear)", true, clear),
         c("script.list", "List Frame Scripts", "", None, "{text?: bool (default true)} every kept script in every scene and symbol, with its text, whether it runs and its problems, plus the document's script language, symbol linkage classes and the document class", false, list),
         c("script.check", "Check Frame Script", "", None, "{text: the script, language?: actionscript3|actionscript1or2|other (default: the document's script language)} whether it would run (the ActionScript 3.0 subset, ADR 0013), its problems with line and column, what is ignored, the names it takes from other frames of its timeline (`uses`), and what it compiles to (`steps`, `program`); changes nothing", false, check),
+        c("script.format", "Format Frame Script", "", None, "{symbol?, layer?, frame?, brace_next_line?, break_chained_calls?, keep_array_indentation?, space_after_keywords? (default true)} reformats the keyframe's ActionScript 3.0 script in place, one undo step: block indentation, spaces around operators and after `if` and `for`, one statement per line, multi-line arrays laid out, comments kept; what the script does is unchanged", true, format),
         c("script.set_class", "Set Script Class", "", None, "{symbol?: id (default: the document), class: dotted class name (\"\" clears), base?: the class it extends} sets a symbol's linkage class, or the document class; kept as text, not run", true, set_class),
     ]
 }
@@ -91,6 +93,43 @@ fn check(s: &mut Session, p: &Value) -> Result<Value> {
         v["program"] = json!(c);
     }
     Ok(v)
+}
+
+/// Reformats the keyframe's kept ActionScript 3.0 script in place, in one undo step. The
+/// formatter only changes white space, so what the script does is unchanged; a script it can't
+/// read (an unclosed string or comment) is refused rather than half-formatted.
+fn format(s: &mut Session, p: &Value) -> Result<Value> {
+    let opts = as3::format::Options {
+        brace_next_line: opt_bool(p, "brace_next_line")?.unwrap_or(false),
+        break_chained_calls: opt_bool(p, "break_chained_calls")?.unwrap_or(false),
+        keep_array_indentation: opt_bool(p, "keep_array_indentation")?.unwrap_or(false),
+        space_after_keywords: opt_bool(p, "space_after_keywords")?.unwrap_or(true),
+    };
+    let symbol = opt_u64(p, "symbol")?.map(SymbolId);
+    let (lid, k) = keyframe_in(s, p, Scope::Keeps)?;
+    let start = k.start;
+    let old = match k.script.as_ref() {
+        Some(FrameScript::Source(a)) => a.clone(),
+        _ => return Err(EngineError::State(format!("the keyframe at frame {} keeps no script", start + 1))),
+    };
+    if old.language != Language::ActionScript3 {
+        return Err(EngineError::State(format!("formatting is for ActionScript 3.0 scripts; this one is {}", old.language.label())));
+    }
+    let text = as3::format::try_format(&old.text, &opts).map_err(|e| EngineError::State(e.message))?;
+    let changed = text != old.text;
+    let after = if changed {
+        let script = Arc::new(SourceScript::new(old.language, text));
+        k.script = Some(FrameScript::Source(script.clone()));
+        script
+    } else {
+        old
+    };
+    let which = timeline_of(&s.doc, symbol);
+    let mut out = json!({"layer": lid.0, "keyframe": start, "changed": u32::from(changed), "language": after.language.key(), "lines": after.lines(), "bytes": after.text.len()});
+    if let (Some(o), Value::Object(st)) = (out.as_object_mut(), status(after.compiled(), &links(&s.doc, which, after.compiled()))) {
+        o.extend(st);
+    }
+    Ok(out)
 }
 
 fn set_language(s: &mut Session, p: &Value) -> Result<Value> {
