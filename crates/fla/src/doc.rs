@@ -820,7 +820,7 @@ fn instance(inst: &archive::InstanceRec, ctx: &mut Ctx) -> Option<Element> {
     } else if inst.track_as_menu {
         ctx.report.skip("button track-as-menu settings (left out)");
     }
-    let filters: Vec<FilterEntry> = inst.filters.iter().map(instance_filter).collect();
+    let filters: Vec<FilterEntry> = inst.filters.iter().map(filter_entry).collect();
     for _ in &filters {
         ctx.report.keep("filters");
     }
@@ -855,7 +855,7 @@ fn instance(inst: &archive::InstanceRec, ctx: &mut Ctx) -> Option<Element> {
 
 /// Maps one decoded Flash 8–CS4 filter record into the document model, sanitised to finite,
 /// in-range values (as the XFL importer does).
-fn instance_filter(rec: &FilterRec) -> FilterEntry {
+pub(crate) fn filter_entry(rec: &FilterRec) -> FilterEntry {
     let rgba = |[r, g, b, a]: [u8; 4]| Rgba::new(r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, a as f32 / 255.0);
     let quality = |q: u32| q.min(u32::from(u8::MAX)) as u8;
     let strength = |s: u32| s as f32 / 100.0;

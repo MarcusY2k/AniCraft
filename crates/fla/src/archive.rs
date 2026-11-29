@@ -442,9 +442,6 @@ impl<'a> Parser<'a> {
     fn i32(&mut self) -> R<i32> {
         Ok(i32::from_le_bytes(self.arr()?))
     }
-    fn f32(&mut self) -> R<f32> {
-        Ok(f32::from_le_bytes(self.arr()?))
-    }
     fn f64(&mut self) -> R<f64> {
         Ok(f64::from_le_bytes(self.arr()?))
     }
@@ -1173,9 +1170,60 @@ impl<'a> Parser<'a> {
 
     /// A Flash 8–CS4 instance filter list: `u32` count followed by `count` filter records.
     fn filters(&mut self) -> R<Vec<FilterRec>> {
+        let (decoded, read) = decode_filters(self.d, self.at);
+        self.charge(read)?;
+        let (list, end) = decoded.map_err(|_| Bad)?;
+        self.at = end;
+        Ok(list)
+    }
+}
+
+/// Why a Flash 8–CS4 filter list didn't decode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FilterError {
+    Truncated,
+    TooLarge,
+    Unknown,
+}
+
+/// Decodes a Flash 8–CS4 filter list (`u32` count followed by `count` filter records) at `at`,
+/// shared by symbol instances and `CPicText` records. Returns the decoded list and end offset,
+/// together with how many bytes were read (for work-budget charging).
+pub(crate) fn decode_filters(data: &[u8], at: usize) -> (Result<(Vec<FilterRec>, usize), FilterError>, usize) {
+    let mut r = FilterReader { d: data, at };
+    let res = r.filters().map(|list| (list, r.at));
+    (res, r.at.saturating_sub(at))
+}
+
+struct FilterReader<'a> {
+    d: &'a [u8],
+    at: usize,
+}
+
+impl<'a> FilterReader<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], FilterError> {
+        let end = self.at.checked_add(n).ok_or(FilterError::Truncated)?;
+        let s = self.d.get(self.at..end).ok_or(FilterError::Truncated)?;
+        self.at = end;
+        Ok(s)
+    }
+    fn arr<const N: usize>(&mut self) -> Result<[u8; N], FilterError> {
+        <[u8; N]>::try_from(self.take(N)?).map_err(|_| FilterError::Truncated)
+    }
+    fn u8(&mut self) -> Result<u8, FilterError> {
+        Ok(self.arr::<1>()?[0])
+    }
+    fn u32(&mut self) -> Result<u32, FilterError> {
+        Ok(u32::from_le_bytes(self.arr()?))
+    }
+    fn f32(&mut self) -> Result<f32, FilterError> {
+        Ok(f32::from_le_bytes(self.arr()?))
+    }
+
+    fn filters(&mut self) -> Result<Vec<FilterRec>, FilterError> {
         let count = self.u32()? as usize;
         if count > MAX_FILTERS {
-            return Err(Bad);
+            return Err(FilterError::TooLarge);
         }
         let mut out = Vec::with_capacity(count);
         for _ in 0..count {
@@ -1185,9 +1233,9 @@ impl<'a> Parser<'a> {
     }
 
     /// One Flash 8–CS4 filter record: DropShadow (0), Blur (1), Glow (2), Bevel (3) and
-    /// AdjustColor (6). Any other kind or unexpected version returns `Err(Bad)` so the caller
-    /// skips the list and reports it honestly.
-    fn filter(&mut self) -> R<FilterRec> {
+    /// AdjustColor (6). Any other kind or unexpected version returns `Err(FilterError::Unknown)`
+    /// so the caller skips the list and reports it honestly.
+    fn filter(&mut self) -> Result<FilterRec, FilterError> {
         let kind = self.u8()?;
         match kind {
             0x00 => {
@@ -1210,14 +1258,14 @@ impl<'a> Parser<'a> {
             }
             0x01 => {
                 if self.u8()? != 0x03 {
-                    return Err(Bad);
+                    return Err(FilterError::Unknown);
                 }
                 let (enabled, base) = self.drop_shadow_base()?;
                 Ok(FilterRec { enabled, kind: FilterKindRec::Blur { blur_x: base.blur_x, blur_y: base.blur_y, quality: base.quality } })
             }
             0x02 => {
                 if self.u8()? != 0x03 {
-                    return Err(Bad);
+                    return Err(FilterError::Unknown);
                 }
                 let (enabled, base) = self.drop_shadow_base()?;
                 Ok(FilterRec {
@@ -1235,7 +1283,7 @@ impl<'a> Parser<'a> {
             }
             0x03 => {
                 if self.u8()? != 0x03 {
-                    return Err(Bad);
+                    return Err(FilterError::Unknown);
                 }
                 let (enabled, base) = self.drop_shadow_base()?;
                 let highlight_color = self.arr()?;
@@ -1258,7 +1306,7 @@ impl<'a> Parser<'a> {
             }
             0x06 => {
                 if self.u8()? != 0x01 || self.u8()? != 0x01 {
-                    return Err(Bad);
+                    return Err(FilterError::Unknown);
                 }
                 let enabled = self.u32()? != 0;
                 let brightness = self.f32()?;
@@ -1267,14 +1315,14 @@ impl<'a> Parser<'a> {
                 let hue = self.f32()?;
                 Ok(FilterRec { enabled, kind: FilterKindRec::AdjustColor { brightness, contrast, saturation, hue } })
             }
-            _ => Err(Bad),
+            _ => Err(FilterError::Unknown),
         }
     }
 
     /// The shared 46-byte base of DropShadow (0), Blur (1), Glow (2) and Bevel (3).
-    fn drop_shadow_base(&mut self) -> R<(bool, DropShadowBase)> {
+    fn drop_shadow_base(&mut self) -> Result<(bool, DropShadowBase), FilterError> {
         if self.u8()? != 0x04 || self.u8()? != 0x01 {
-            return Err(Bad);
+            return Err(FilterError::Unknown);
         }
         let enabled = self.u32()? != 0;
         let color = self.arr()?;
