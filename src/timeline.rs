@@ -47,6 +47,9 @@ const FOOTER_H: f32 = 38.0;
 /// The bottom bar's Undo and Redo buttons at its left end: two `TARGET` buttons, their 2 pt gap
 /// and the 6 pt margin on each side.
 const UNDO_W: f32 = 2.0 * TARGET + 2.0 + 12.0;
+/// The narrowest scroll track the bottom bar keeps beside Undo and Redo: the track's 10 pt insets
+/// and room for the `TARGET`-wide thumb to travel its own width.
+const MIN_TRACK_W: f32 = 2.0 * TARGET + 20.0;
 /// The bottom bar's frame zoom and Frame View at its right end: the 56 pt slider, its field, the
 /// menu button and spacing.
 const ZOOM_W: f32 = 168.0;
@@ -1799,7 +1802,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // Undo and Redo at the bar's left end (when the frames column is wide enough for them beside
     // Frame zoom), Frame zoom and Frame View at its right end; the scroll track takes the rest.
     let zoom_area = Rect::from_min_max(pos2((bar.right() - ZOOM_W).max(bar.left()), bar.top()), bar.right_bottom());
-    let show_undo = zoom_area.left() - bar.left() >= UNDO_W;
+    let show_undo = zoom_area.left() - bar.left() >= UNDO_W + MIN_TRACK_W;
     let bar = if show_undo {
         let undo_area = Rect::from_min_max(bar.left_top(), pos2(bar.left() + UNDO_W, bar.bottom()));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(undo_area.shrink2(vec2(6.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
