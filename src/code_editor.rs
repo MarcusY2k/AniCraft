@@ -16,8 +16,10 @@ use std::sync::Arc;
 
 /// Space above the first line of the editor and its numbers.
 const MARGIN: i8 = 4;
-/// The editor's height at most, so the panel stays usable on a small window.
-const MAX_HEIGHT: f32 = 320.0;
+/// The editor's height at least, so a short window still shows a few lines.
+const MIN_HEIGHT: f32 = 120.0;
+/// The editor's height when the panel gives it no bound (it sits in a scroll area).
+const UNBOUNDED_HEIGHT: f32 = 320.0;
 
 /// A code editor: the text, its line numbers and syntax colouring.
 pub struct CodeEditor<'a> {
@@ -54,7 +56,7 @@ impl<'a> CodeEditor<'a> {
         self
     }
 
-    /// How many rows the editor asks for when the panel has room.
+    /// How many rows the editor asks for at least (it also fills the height left).
     pub fn rows(mut self, rows: usize) -> Self {
         self.rows = rows.max(1);
         self
@@ -64,12 +66,17 @@ impl<'a> CodeEditor<'a> {
     pub fn show(self, ui: &mut egui::Ui) -> egui::Response {
         let Self { id, text, name, hint, problems, rows } = self;
         let lines = text.split('\n').count().max(1);
+        // The code fills the height left in the panel, so a bigger window shows more of it.
+        // Inside a scroll area the height left is unbounded: then a fixed height, as before.
+        let left = ui.available_height();
+        let height = if left.is_finite() { left.max(MIN_HEIGHT) } else { UNBOUNDED_HEIGHT };
         let spans = spans_for(ui, id, text);
         let mut response = None;
         egui::ScrollArea::both()
             .id_salt(id.with("scroll"))
-            .max_height(MAX_HEIGHT)
-            .auto_shrink([false, true])
+            .max_height(height)
+            .min_scrolled_height(height)
+            .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     gutter(ui, lines, problems);
@@ -84,6 +91,7 @@ impl<'a> CodeEditor<'a> {
                         .font(code.clone())
                         .margin(egui::Margin::symmetric(6, MARGIN))
                         .desired_rows(rows)
+                        .min_size(egui::vec2(0.0, height - f32::from(MARGIN) * 2.0))
                         .desired_width(f32::INFINITY)
                         .layouter(&mut layouter);
                     if !hint.is_empty() {

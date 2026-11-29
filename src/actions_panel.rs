@@ -402,13 +402,7 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
     if let Some(s) = src {
         script_status(ui, s, &links, &shown, editor_id);
     }
-    let changed = CodeEditor::new(editor_id, &mut edited).name(tr!("Frame script")).hint(tr!("// Type or paste a frame script")).problems(&bad).rows(12).show(ui).changed();
-    if changed && edited != shown {
-        app.actions.script_at = Some(t.at);
-        let mut p = t.base.clone();
-        p["text"] = json!(edited);
-        run(app, true, tr_noop!("Edit script"), "script.set", p);
-    }
+    // What it means for the script to run, above the code: the code takes the rest of the panel.
     match src.map(SourceScript::runs) {
         None => {
             ui.label(text(Type::Caption, tr!("Kept with the document as written. ActionScript 3.0 that controls the timeline runs in Test Movie and the HTML canvas export.")));
@@ -418,9 +412,12 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
         }
         Some(true) => {}
     }
-    if src.is_some() && ui.small_button(tr!("Remove script")).on_hover_text(tr!("Delete this keyframe's script")).clicked() {
-        app.run("script.clear", t.base.clone());
-        app.status_ok(tr!("Removed the script — {undo} to undo", undo = app.undo_key()));
+    let changed = CodeEditor::new(editor_id, &mut edited).name(tr!("Frame script")).hint(tr!("// Type or paste a frame script")).problems(&bad).rows(12).show(ui).changed();
+    if changed && edited != shown {
+        app.actions.script_at = Some(t.at);
+        let mut p = t.base.clone();
+        p["text"] = json!(edited);
+        run(app, true, tr_noop!("Edit script"), "script.set", p);
     }
 }
 
