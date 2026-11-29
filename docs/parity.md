@@ -45,14 +45,14 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Filters and blends | 6 | 1 | 1 | 0 |
 | Sound | 10 | 3 | 4 | 0 |
 | Video | 2 | 2 | 2 | 2 |
-| Interactivity and scripting | 7 | 4 | 5 | 3 |
+| Interactivity and scripting | 6 | 5 | 5 | 3 |
 | Publishing and export | 11 | 2 | 3 | 7 |
 | Import formats | 6 | 3 | 6 | 2 |
 | Assets and sharing | 4 | 1 | 2 | 4 |
 | Accessibility | 4 | 2 | 1 | 0 |
 | Preferences and shortcuts | 6 | 2 | 0 | 1 |
 | Automation | 4 | 2 | 1 | 1 |
-| **All** | **204** | **55** | **63** | **27** |
+| **All** | **203** | **56** | **63** | **27** |
 
 The counts are of the rows below, so they weigh a small feature like a large one. The backlog,
 not this table, says what matters most.
@@ -401,7 +401,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Debugger: breakpoints, stepping, variables | **missing** | `trace` and the Output panel only (P-031). |
 | Compiler errors and warnings panel | **done** | In the Actions panel and Output. |
 | Code hints and completion | **missing**? | Problems are shown by line; no completion or syntax colouring was found (P-051). |
-| Script editor: format code | **done** | `script.format` reformats a keyframe's ActionScript 3.0 script in one undo step (block indentation, spaces around operators and after `if`/`for`, one statement per line, multi-line arrays laid out, comments kept); options for brace placement, chained calls, array indentation and keyword spacing. | yes (`script.format`) |
+| Script editor: format code | **partial** | `script.format` reformats a keyframe's ActionScript 3.0 script in one undo step (block indentation, spaces around operators and after `if`/`for`, one statement per line, multi-line arrays laid out, comments kept); options for brace placement, chained calls, array indentation and keyword spacing. Missing: a button and menu item in the Actions panel ([#733](https://github.com/storytold/anicraft/issues/733)) and the options in Settings ([#731](https://github.com/storytold/anicraft/issues/731)). | yes (`script.format`) |
 | Document class and symbol classes | **partial** | Names are kept; class files don't run. |
 | Components (buttons, lists, sliders, video players) | **won't do** | A widget set for a retired runtime. |
 | Runtime targets and their APIs (the desktop and mobile runtime, the browser plug-in) | **won't do** | Retired or proprietary runtimes. |
