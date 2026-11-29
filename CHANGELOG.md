@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* **Animated GIFs can export with a clear stage** (#536): turn off **Stage colour as background**
+  for the Animated GIF in Publish Settings, or pass `background: false` to `file.export_gif`.
+  Each frame clears the one before it, and soft edges are cut at half their strength, since a
+  GIF pixel is either clear or opaque. By default the stage colour stays behind the artwork.
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:
