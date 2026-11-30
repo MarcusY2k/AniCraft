@@ -104,6 +104,7 @@ mod rich_edit;
 mod rulers;
 mod scale_grid;
 mod script_navigator;
+mod script_find;
 mod shape_envelope;
 mod shape_dialogs;
 mod sound;
@@ -769,6 +770,8 @@ mod video_import_tests;
 mod parenting_ui_tests;
 #[cfg(test)]
 mod script_navigator_tests;
+#[cfg(test)]
+mod script_find_tests;
 #[cfg(test)]
 mod actions_panel_tests;
 #[cfg(test)]

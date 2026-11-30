@@ -867,6 +867,8 @@ These commands have no menu item: the panels, the stage and the timeline use the
   Parameters: ``{symbol?, layer?, frame?, brace_next_line?, break_chained_calls?, keep_array_indentation?, space_after_keywords? (default true)} reformats the keyframe's ActionScript 3.0 script in place, one undo step: block indentation, spaces around operators and after `if` and `for`, one statement per line, multi-line arrays laid out, comments kept; what the script does is unchanged``
 - **Set Script Class** `script.set_class` · changes the document
   Parameters: `{symbol?: id (default: the document), class: dotted class name ("" clears), base?: the class it extends} sets a symbol's linkage class, or the document class; kept as text, not run`
+- **Replace in Scripts** `script.replace_all` · changes the document
+  Parameters: `{text, replacement (plain text; empty removes the match; a $ is kept as written), match_case?, whole_word?} replaces every match in every kept frame script, as one undo step (asks first above 100 matches) → {replaced, scripts, skipped, notes}; a script that would pass 1 MiB is left unchanged and counted in skipped; a script left blank is cleared`
 - **List History Steps** `macro.history`
   Parameters: ``{} → {steps: [{index, label, undone, keep, commands?, why?, rewritten?}]}: every undo-history step as Save As Command keeps it: `keep` false says `why` it can't be kept; `rewritten` names params dropped so the step acts on the selection or active layer``
 - **Save As Command…** `macro.save`

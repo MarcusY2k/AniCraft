@@ -45,7 +45,7 @@ AniCraft is an independent, open-source project, and is not affiliated with or e
 | Filters and blends | 7 | 1 | 0 | 0 |
 | Sound | 10 | 3 | 4 | 0 |
 | Video | 2 | 2 | 2 | 2 |
-| Interactivity and scripting | 7 | 4 | 5 | 3 |
+| Interactivity and scripting | 8 | 4 | 5 | 3 |
 | Publishing and export | 11 | 2 | 3 | 7 |
 | Import formats | 6 | 3 | 6 | 2 |
 | Assets and sharing | 4 | 1 | 2 | 4 |
@@ -391,6 +391,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 |---|---|---|---|
 | Actions panel with a script editor, problems shown by line | **done** | [ADR 0024](adr/0024-frame-scripts-and-test-movie.md); [interactivity](guide/interactivity.md). The panel is the script tree and the code (location label, toolbar, line and column readout), with no Frame or Instance tabs, pickers or language row ([#748](https://github.com/storytold/anicraft/issues/748)). Typing closes a pair, Return keeps the indent and opens a brace, and Tab, Shift+Tab, comment and duplicate line edit the selection ([#723](https://github.com/storytold/anicraft/issues/723)). Headless: `script.indent`, `script.outdent`, `script.toggle_comment` and `script.duplicate_line`. Closing a pair, Return and Tab at the caret need the editor. | partial (window) |
 | Navigator tree of every script in the document (scenes, symbols, layer and frame; follows the timeline; keyboard tree) | **done** | Beside the editor in the Actions panel ([#719](https://github.com/storytold/anicraft/issues/719); [interactivity](guide/interactivity.md)). Symbols with scripts are listed whether or not they are placed. Keyframes holding an action list or a plug-in entry are listed too ([#748](https://github.com/storytold/anicraft/issues/748)); `script.list` lists scripts only. | yes (`script.list`, `find.goto`) |
+| Find and replace across every frame script | **done** | **Edit › Find in Scripts** lists every match in a kept frame script and **Replace All** changes them in one undo step ([#729](https://github.com/storytold/anicraft/issues/729); [interactivity](guide/interactivity.md#finding-text-in-every-script)). Not in this change: regular expressions, a search history, cancelling a long search, and stepping to the next match or replacing one. | yes (`script.find`, `script.replace_all`) |
 | Actions without writing code (a wizard) | **done** | **Runs** in Properties › Frame actions switches a keyframe to a list of actions (or a plug-in entry) and edits it; a button's, movie clip's or input text's events are lists in Properties › Events. |
 | Frame scripts: timeline control, events, properties, variables, functions, loops | **done** | [ADR 0052](adr/0052-actionscript-small-logic.md): a subset of ActionScript 3.0 that runs whole or not at all. |
 | ActionScript 3.0 beyond the subset: arrays, objects, `switch`, strings, classes | **partial** | P-031 ([#3](https://github.com/storytold/anicraft/issues/3)). Scripts are always kept with the document. |
