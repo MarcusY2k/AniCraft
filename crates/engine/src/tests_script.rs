@@ -658,6 +658,161 @@ fn replace_all_is_one_undo_and_does_not_search_what_it_inserts() {
     assert!(s.execute("script.replace_all", &json!({"text": "stop"})).is_err());
 }
 
+// ----- find and replace in the open script (#728) ----------------------------------------------
+
+/// The one script's text on the active layer at `frame`.
+fn text_at(s: &Session, frame: u32) -> Option<String> {
+    s.doc.timeline(0).layers[0].keyframe_at(frame).and_then(|k| k.script.as_ref()).and_then(FrameScript::source).map(|x| x.text.clone())
+}
+
+#[test]
+fn find_in_searches_one_script_with_characters_and_regex_options() {
+    let cmds = crate::commands();
+    let spec = |id: &str| cmds.iter().find(|c| c.id == id).expect(id);
+    assert_eq!((spec("script.find_in").menu, spec("script.find_in").mutates), ("Edit", false));
+    assert!(spec("script.find_next").menu.is_empty() && !spec("script.find_next").mutates);
+    assert!(spec("script.find_prev").menu.is_empty() && !spec("script.find_prev").mutates);
+    assert!(spec("script.replace_in").menu.is_empty() && spec("script.replace_in").mutates);
+
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();\nStop(); stoppable();\néstop();"})).unwrap();
+    // Another script holds the same text: only the named keyframe is searched.
+    s.execute("script.set", &json!({"layer": layer, "frame": 1, "text": "stop(); stop();"})).unwrap();
+    let steps = s.history().undo_len();
+    let here = json!({"layer": layer, "frame": 0});
+    let find = |s: &mut Session, p: Value| {
+        let mut q = here.clone();
+        q.as_object_mut().unwrap().extend(p.as_object().unwrap().clone());
+        s.execute("script.find_in", &q).unwrap()
+    };
+
+    let plain = find(&mut s, json!({"text": "stop"}));
+    assert_eq!(plain["total"].as_u64(), Some(4), "{plain}");
+    assert!(plain["matches"].as_array().unwrap().iter().all(|m| {
+        let a = m["start"].as_u64().unwrap() as usize;
+        let b = m["end"].as_u64().unwrap() as usize;
+        b - a == 4
+    }));
+    // Columns count characters, not bytes: the é before the match is one column.
+    let after_e = plain["matches"].as_array().unwrap().iter().find(|m| m["line"] == 3).expect("the line with é");
+    assert_eq!(after_e["column"].as_u64(), Some(2), "the é before the match is one column: {after_e}");
+    assert_eq!(after_e["end"].as_u64().unwrap() - after_e["start"].as_u64().unwrap(), 4, "characters, as the é shows");
+
+    let word = find(&mut s, json!({"text": "stop", "whole_word": true}));
+    assert!(word["total"].as_u64().unwrap() < plain["total"].as_u64().unwrap(), "whole word drops stoppable: {word}");
+    let cased = find(&mut s, json!({"text": "Stop", "match_case": true}));
+    assert!(cased["matches"].as_array().unwrap().iter().all(|m| m["line"] == 2), "only the exact spelling: {cased}");
+
+    // A regular expression is a pattern; without `regex` the same text is literal.
+    let pattern = find(&mut s, json!({"text": "st.p\\(", "regex": true}));
+    assert_eq!(pattern["total"].as_u64(), Some(3), "{pattern}");
+    let literal = find(&mut s, json!({"text": "st.p\\(", "regex": false}));
+    assert_eq!(literal["total"].as_u64(), Some(0), "without regex, every character matches itself");
+    let bad = s.execute("script.find_in", &json!({"layer": layer, "frame": 0, "text": "(", "regex": true}));
+    assert!(bad.is_err(), "an invalid pattern is refused, not a panic");
+    assert!(s.execute("script.find_in", &json!({"layer": layer, "frame": 0, "text": ""})).is_err());
+    assert_eq!(s.history().undo_len(), steps, "finding changes nothing");
+    assert_eq!(text_at(&s, 0).as_deref(), Some("stop();\nStop(); stoppable();\néstop();"));
+
+    // A keyframe that keeps no script has no match, rather than an error.
+    s.execute("timeline.goto", &json!({"frame": 5})).unwrap();
+    s.execute("timeline.insert_blank_keyframe", &json!({})).unwrap();
+    assert_eq!(s.execute("script.find_in", &json!({"layer": layer, "frame": 5, "text": "stop"})).unwrap()["total"], 0);
+}
+
+#[test]
+fn find_next_and_previous_walk_the_matches_and_wrap() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "a(); a(); a();"})).unwrap();
+    let step = |s: &mut Session, id: &str, at: Option<u64>| {
+        let mut p = json!({"text": "a"});
+        if let Some(a) = at {
+            p["at"] = json!(a);
+        }
+        s.execute(id, &p).unwrap()
+    };
+    let first = step(&mut s, "script.find_next", None);
+    assert_eq!((first["index"].as_u64(), first["total"].as_u64(), first["start"].as_u64()), (Some(0), Some(3), Some(0)));
+    let second = step(&mut s, "script.find_next", Some(0));
+    assert_eq!((second["index"].as_u64(), second["start"].as_u64(), second["wrapped"].as_bool()), (Some(1), Some(5), Some(false)));
+    let last = step(&mut s, "script.find_next", Some(5));
+    assert_eq!((last["index"].as_u64(), last["start"].as_u64(), last["wrapped"].as_bool()), (Some(2), Some(10), Some(false)));
+    let round = step(&mut s, "script.find_next", Some(10));
+    assert_eq!((round["index"].as_u64(), round["wrapped"].as_bool()), (Some(0), Some(true)), "after the last it wraps to the first");
+    let back = step(&mut s, "script.find_prev", Some(0));
+    assert_eq!((back["index"].as_u64(), back["wrapped"].as_bool()), (Some(2), Some(true)), "before the first it wraps to the last");
+    let before = step(&mut s, "script.find_prev", Some(5));
+    assert_eq!((before["index"].as_u64(), before["start"].as_u64()), (Some(0), Some(0)));
+    let none = s.execute("script.find_next", &json!({"text": "nothing here"})).unwrap();
+    assert!(none["index"].is_null() && none["total"] == 0, "{none}");
+}
+
+#[test]
+fn replace_in_replaces_one_or_all_as_one_undo_and_clears_a_blank_script() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop(); stop();\nplay();"})).unwrap();
+    let before = text_at(&s, 0);
+    let steps = s.history().undo_len();
+
+    // Replace one match at a time: the one at the character given, then the next.
+    let one = s.execute("script.replace_in", &json!({"text": "stop", "replacement": "halt", "at": 0})).unwrap();
+    assert_eq!((one["replaced"].as_u64(), one["cleared"].as_bool()), (Some(1), Some(false)));
+    assert_eq!(one["text"], "halt(); stop();\nplay();");
+    assert_eq!(one["after"].as_u64(), Some(4), "the replacement ends at character 4, where the search goes on");
+    assert_eq!(s.history().undo_len(), steps + 1);
+    let stale = s.execute("script.replace_in", &json!({"text": "stop", "replacement": "halt", "at": 0}));
+    assert!(stale.is_err(), "a match that is no longer there is refused, not replaced at another place");
+    assert_eq!(s.history().undo_len(), steps + 1);
+
+    // Replace All is one step for the whole script.
+    let all = s.execute("script.replace_in", &json!({"text": "\\w+", "regex": true, "replacement": "$1!"})).unwrap();
+    assert!(all["replaced"].as_u64().unwrap() >= 3, "{all}");
+    assert_eq!(s.history().undo_len(), steps + 2);
+    s.undo().unwrap();
+    assert_eq!(text_at(&s, 0).as_deref(), Some("halt(); stop();\nplay();"), "one undo puts the script back");
+    s.undo().unwrap();
+    assert_eq!(text_at(&s, 0), before);
+
+    // Regex replacement puts groups back; a plain replacement keeps a $ as written.
+    s.execute("script.replace_in", &json!({"text": "(\\w+)", "regex": true, "replacement": "<$1>"})).unwrap();
+    assert!(text_at(&s, 0).unwrap().contains("<stop>"), "{:?}", text_at(&s, 0));
+    s.execute("script.replace_in", &json!({"text": "<stop>", "replacement": "$1"})).unwrap();
+    assert!(text_at(&s, 0).unwrap().contains("$1"), "without regex, $ is literal");
+
+    // A blank result clears the script; a language is kept; nothing matching changes nothing.
+    s.execute("script.set_language", &json!({"language": "other"})).unwrap();
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "stop();"})).unwrap();
+    let cleared = s.execute("script.replace_in", &json!({"text": "stop\\(\\);", "regex": true, "replacement": " "})).unwrap();
+    assert_eq!((cleared["replaced"].as_u64(), cleared["cleared"].as_bool()), (Some(1), Some(true)));
+    assert!(text_at(&s, 0).is_none(), "a script left blank is cleared");
+    let steps = s.history().undo_len();
+    let none = s.execute("script.replace_in", &json!({"text": "missing", "replacement": "x"})).unwrap();
+    assert_eq!((none["replaced"].as_u64(), s.history().undo_len()), (Some(0), steps));
+    assert!(s.execute("script.replace_in", &json!({"text": "x"})).is_err());
+}
+
+#[test]
+fn replace_in_refuses_a_result_past_the_size_limit() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    let max = anicraft_doc::actions::MAX_SOURCE_BYTES;
+    let long = format!("{}z", "a".repeat(max - 1));
+    assert_eq!(long.len(), max);
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": long})).unwrap();
+    let before = text_at(&s, 0);
+    let steps = s.history().undo_len();
+    let too_big = s.execute("script.replace_in", &json!({"text": "z", "replacement": "zz"}));
+    assert!(too_big.is_err(), "the result would pass the 1 MiB limit");
+    assert_eq!(text_at(&s, 0), before, "a refused replacement changes nothing");
+    assert_eq!(s.history().undo_len(), steps);
+    // One that fits is fine.
+    s.execute("script.replace_in", &json!({"text": "z", "replacement": "y"})).unwrap();
+    assert!(text_at(&s, 0).unwrap().ends_with('y'));
+}
+
 #[test]
 fn replace_all_skips_a_script_that_would_pass_the_size_limit_and_asks_past_the_threshold() {
     let mut s = Session::new(sample::interactive());

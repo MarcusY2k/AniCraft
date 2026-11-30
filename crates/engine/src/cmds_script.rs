@@ -71,6 +71,10 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         c("script.find", "Find in Scripts", "Edit", None, "{text: what to find (plain text, not a pattern), match_case?: bool (default false), whole_word?: bool (default false)} → {matches: [{scene | symbol, layer, frame (the keyframe's first frame, from 0), line, column (both from 1, in characters), line_text}], total} every match in every kept frame script, scenes then symbols; action lists and plug-in entries are not scripts", false, find),
         c("script.replace_all", "Replace in Scripts", "", None, "{text, replacement (plain text; empty removes the match; a $ is kept as written), match_case?, whole_word?} replaces every match in every kept frame script, as one undo step (asks first above 100 matches) → {replaced, scripts, skipped, notes}; a script that would pass 1 MiB is left unchanged and counted in skipped; a script left blank is cleared", true, replace_all),
+        c("script.find_in", "Find in Script", "Edit", None, "{text, match_case?: bool (default false), whole_word?: bool (default false), regex?: bool (default false; a pattern, run in linear time and size-limited), symbol?: id, layer?, frame?} → {matches: [{start, end (characters, from 0), line, column (from 1)}], total, truncated} every match in the one kept frame script at that keyframe (default: the keyframe being edited); changes nothing", false, find_in),
+        c("script.find_next", "Find Next in Script", "", None, "{the script.find_in query, at?: the current match's character start (leave it out for the first)} → {index, start, end, line, column, total, wrapped} the match after `at`, wrapping round to the first; `index` is null when there is no match", false, find_next),
+        c("script.find_prev", "Find Previous in Script", "", None, "{the script.find_in query, at?: the current match's character start (leave it out for the last)} → {index, start, end, line, column, total, wrapped} the match before `at`, wrapping round to the last; `index` is null when there is no match", false, find_prev),
+        c("script.replace_in", "Replace in Script", "", None, "{text, replacement (with regex, $1 and ${name} put back a group; empty removes the match), match_case?, whole_word?, regex?, at?: the character start of the one match to replace (omit: every match), symbol?: id, layer?, frame?} → {replaced, cleared, text, after (the character just past the one replacement)} replaces matches in the one kept frame script as one undo step; a script left blank is cleared; a result past 1 MiB is refused whole", true, replace_in),
     ]
 }
 
@@ -508,4 +512,148 @@ fn replace_all(s: &mut Session, p: &Value) -> Result<Value> {
         one(&mut Arc::make_mut(symbol).timeline);
     }
     Ok(json!({"replaced": replaced, "scripts": scripts, "skipped": skipped, "notes": notes}))
+}
+
+// ----- find and replace in one script --------------------------------------------------------
+
+/// The pattern a find or replace in one script uses, and whether a replacement expands `$1`
+/// groups. A pattern is taken only when `regex` is set; otherwise the text matches itself.
+fn text_query(p: &Value) -> Result<(regex::Regex, bool)> {
+    let opts = crate::find::TextOptions {
+        match_case: opt_bool(p, "match_case")?.unwrap_or(false),
+        whole_word: opt_bool(p, "whole_word")?.unwrap_or(false),
+        regex: opt_bool(p, "regex")?.unwrap_or(false),
+    };
+    match crate::find::text_needle(str_req(p, "text")?, opts)? {
+        crate::find::Needle::Text { re, expand } => Ok((re, expand)),
+        _ => Err(EngineError::Param("type something to find".into())),
+    }
+}
+
+/// One match in a script: its characters, and its 1-based line and column.
+struct Found {
+    start: usize,
+    end: usize,
+    line: u32,
+    column: u32,
+}
+
+impl Found {
+    fn to_json(&self) -> Value {
+        json!({"start": self.start, "end": self.end, "line": self.line, "column": self.column})
+    }
+}
+
+/// Every non-empty match of `re` in `text`, in order, and whether there were more than
+/// [`crate::find::MAX_HITS`]. Line and column are counted in the same pass, so a long script with
+/// many matches takes time in the length of the text, not its square.
+fn matches_in(re: &regex::Regex, text: &str) -> (Vec<Found>, bool) {
+    let mut out = Vec::new();
+    let (mut at, mut line, mut column) = (0usize, 1u32, 1u32);
+    for (start_byte, _, start, end) in crate::find::text_matches(re, text) {
+        if out.len() >= crate::find::MAX_HITS {
+            return (out, true);
+        }
+        for c in text.get(at..start_byte).unwrap_or("").chars() {
+            if c == '\n' {
+                line = line.saturating_add(1);
+                column = 1;
+            } else {
+                column = column.saturating_add(1);
+            }
+        }
+        at = start_byte;
+        out.push(Found { start, end, line, column });
+    }
+    (out, false)
+}
+
+/// The script kept on the keyframe `p` names, or `""` when it keeps none.
+fn kept_text(k: &anicraft_doc::Keyframe) -> &str {
+    k.script.as_ref().and_then(FrameScript::source).map_or("", |src| src.text.as_str())
+}
+
+fn find_in(s: &mut Session, p: &Value) -> Result<Value> {
+    let (re, _) = text_query(p)?;
+    let (_, k) = keyframe_in(s, p, Scope::Keeps)?;
+    let (found, truncated) = matches_in(&re, kept_text(k));
+    Ok(json!({"matches": found.iter().map(Found::to_json).collect::<Vec<_>>(), "total": found.len(), "truncated": truncated}))
+}
+
+/// The match after (or before) the one at `at`; `None` when there is none. Leaving `at` out
+/// starts at the first (or the last), and both wrap round.
+fn next_index(found: &[Found], at: Option<usize>, forward: bool) -> Option<usize> {
+    let n = found.len();
+    if n == 0 {
+        return None;
+    }
+    Some(match (at, forward) {
+        (None, true) => 0,
+        (None, false) => n - 1,
+        (Some(a), true) => found.iter().position(|m| m.start > a).unwrap_or(0),
+        (Some(a), false) => found.iter().rposition(|m| m.start < a).unwrap_or(n - 1),
+    })
+}
+
+fn step_in(s: &mut Session, p: &Value, forward: bool) -> Result<Value> {
+    let (re, _) = text_query(p)?;
+    let at = opt_u64(p, "at")?.and_then(|n| usize::try_from(n).ok());
+    let (_, k) = keyframe_in(s, p, Scope::Keeps)?;
+    let (found, _) = matches_in(&re, kept_text(k));
+    let Some(index) = next_index(&found, at, forward) else {
+        return Ok(json!({"index": Value::Null, "total": 0, "wrapped": false}));
+    };
+    let wrapped = at.is_some_and(|a| if forward { !found.iter().any(|m| m.start > a) } else { !found.iter().any(|m| m.start < a) });
+    let m = &found[index];
+    let mut v = m.to_json();
+    v["index"] = json!(index);
+    v["total"] = json!(found.len());
+    v["wrapped"] = json!(wrapped);
+    Ok(v)
+}
+
+fn find_next(s: &mut Session, p: &Value) -> Result<Value> {
+    step_in(s, p, true)
+}
+
+fn find_prev(s: &mut Session, p: &Value) -> Result<Value> {
+    step_in(s, p, false)
+}
+
+fn replace_in(s: &mut Session, p: &Value) -> Result<Value> {
+    let (re, expand) = text_query(p)?;
+    let replacement = str_req(p, "replacement")?;
+    let only = opt_u64(p, "at")?.and_then(|n| usize::try_from(n).ok());
+    let (_, k) = keyframe_in(s, p, Scope::Keeps)?;
+    let Some(src) = k.script.as_ref().and_then(FrameScript::source).cloned() else {
+        return if only.is_some() {
+            Err(EngineError::State("that match isn't there any more; search again".into()))
+        } else {
+            Ok(json!({"replaced": 0, "cleared": false, "text": ""}))
+        };
+    };
+    // The count is over the whole script, not the list find caps: a replace changes them all.
+    let (hits, at_end) = match only {
+        Some(a) => match crate::find::text_matches(&re, &src.text).find(|(_, _, start, _)| *start == a) {
+            Some((_, _, _, end)) => (1usize, end),
+            None => (0, a),
+        },
+        None => (crate::find::text_matches(&re, &src.text).count(), 0),
+    };
+    let Some(next) = crate::find::replace_text(&re, expand, &src.text, replacement, only) else {
+        return if only.is_some() {
+            Err(EngineError::State("that match isn't there any more; search again".into()))
+        } else {
+            Ok(json!({"replaced": 0, "cleared": false, "text": src.text.as_str()}))
+        };
+    };
+    if next.len() > actions::MAX_SOURCE_BYTES {
+        return Err(EngineError::Param(format!("the script would be longer than {} KiB: make the replacement shorter", actions::MAX_SOURCE_BYTES / 1024)));
+    }
+    // Where the one replacement ends in the new text, so a Replace can go on to the next match.
+    let delta = next.chars().count() as i64 - src.text.chars().count() as i64;
+    let after = usize::try_from((at_end as i64 + delta).max(0)).unwrap_or(0);
+    let cleared = next.trim().is_empty();
+    k.script = if cleared { None } else { Some(FrameScript::Source(Arc::new(SourceScript::new(src.language, next.clone())))) };
+    Ok(json!({"replaced": hits, "cleared": cleared, "text": next, "after": after}))
 }

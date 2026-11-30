@@ -30,6 +30,9 @@ pub struct State {
     /// The keyframe whose action list is open while it holds no actions yet: an empty list is
     /// no list in the document, so the choice lives here until the first action is added.
     pub list_at: Option<KeyAt>,
+    /// Whether the keyboard was in this panel last frame, so Cmd/Ctrl+F finds in the script
+    /// here and in the whole document elsewhere (#728).
+    pub focused: bool,
 }
 
 /// A keyframe: its timeline (a symbol's, or the scene's), layer and first frame.
@@ -71,6 +74,8 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         // Too short for both: the panel scrolls, and the code has a height of its own.
         egui::ScrollArea::vertical().id_salt("act_narrow").auto_shrink([false, false]).show(ui, |ui| stacked(app, ui));
     }
+    // Who has the keyboard, for the next frame: Cmd/Ctrl+F in this panel finds in the script.
+    app.actions.focused = ui.ctx().memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| ui.max_rect().contains(r.rect.center()));
 }
 
 /// Panel width from which the script navigator sits beside the editor; narrower, above it.
@@ -336,6 +341,14 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
     if let Some(s) = src {
         script_status(ui, s, &links, &shown, editor_id, runs_when(s));
     }
+    // Find and replace in this script, above the code (#728). A replace has already run its
+    // command and changed `edited` to match, so the code drawn below shows the document as it
+    // now is and nothing is left to commit for it.
+    let raw = src.map(|s| s.text.as_str()).unwrap_or("");
+    let before_bar = edited.clone();
+    crate::script_find_bar::show(app, ui, &t.base, editor_id, raw, &mut edited);
+    let replaced = edited != before_bar;
+    let (found, current) = app.script_bar.marks(&edited);
     let mut range = clamp_range(&edited, crate::code_editor::cursor_range(ui.ctx(), editor_id).unwrap_or((0, 0)));
     if let Some(pending) = app.script_nav.pending_caret.take() {
         range = clamp_range(&edited, pending);
@@ -343,7 +356,7 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
     }
     app.script_nav.caret = Some(range);
     let mut marks = load_marks(ui, editor_id, &edited);
-    let mut committed = false;
+    let mut committed = replaced;
     if let Some(press) = crate::code_editor::peek_press(ui, editor_id) {
         match crate::code_aids::aid(&edited, range.0, range.1, press, &marks) {
             Some(crate::code_aids::Aid::Type(edit)) => {
@@ -378,7 +391,7 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
     // The code takes the height left, less the readout under it.
     let room = ui.available_height();
     let width = ui.available_width();
-    let mut editor = |ui: &mut egui::Ui| CodeEditor::new(editor_id, &mut edited).name(tr!("Frame script")).hint(tr!("// Type or paste a frame script")).problems(&bad).rows(12).show(ui).changed();
+    let mut editor = |ui: &mut egui::Ui| CodeEditor::new(editor_id, &mut edited).name(tr!("Frame script")).hint(tr!("// Type or paste a frame script")).problems(&bad).marks(&found, current).rows(12).show(ui).changed();
     let _changed = if room.is_finite() { ui.allocate_ui(egui::vec2(width, (room - STATUS_H).max(0.0)), |ui| editor(ui)).inner } else { editor(ui) };
     if edited != before_widget {
         marks = anicraft_engine::script_aids::retarget_marks(&marks, &before_widget, &edited);

@@ -627,6 +627,8 @@ pub struct App {
     pub find: crate::find_panel::FindState,
     /// Edit › Find in Scripts: every kept frame script in the document (#729).
     pub script_find: crate::script_find::State,
+    /// Find and replace in the open script, above the code in the Actions panel (#728).
+    pub script_bar: crate::script_find_bar::State,
     /// File › Publish Settings and the publish running or last run (ADR 0060).
     pub publish: crate::publish_panel::PublishState,
     /// File › Import › Import Video while its window is open (ADR 0116).
@@ -978,6 +980,7 @@ impl App {
             output_log: Vec::new(),
             find: Default::default(),
             script_find: Default::default(),
+            script_bar: Default::default(),
             publish: Default::default(),
             video_import: None,
             video: Default::default(),
@@ -2251,7 +2254,7 @@ impl App {
                     self.run("timeline.goto", json!({"frame": 1}));
                 }
             }
-            Some(which @ ("script" | "scriptproblems" | "testscript")) => {
+            Some(which @ ("script" | "scriptproblems" | "testscript" | "scriptfind")) => {
                 // The interactive sample as an imported Animate document might bring it: a
                 // frame script kept on the Actions layer's first keyframe (in place of its
                 // Stop action), a linkage class and a document class; the Actions panel shows
@@ -2272,6 +2275,14 @@ impl App {
                     self.run("script.set_class", json!({"symbol": button, "class": "com.example.PlayButton", "base": "flash.display.SimpleButton"}));
                 }
                 crate::actions_panel::open(self);
+                if which == "scriptfind" {
+                    // Find and replace in the open script (#728): a word that appears twice, the
+                    // bar in Replace mode.
+                    crate::script_find_bar::open(self);
+                    self.script_bar.text = "play".into();
+                    self.script_bar.replacing = true;
+                    self.script_bar.replacement = "start".into();
+                }
                 if which == "testscript" {
                     crate::test_movie::open(self);
                     crate::test_movie::demo_pointer(self);
@@ -3940,6 +3951,15 @@ impl App {
                     trn!("Replaced {n} match in scripts. {undo} to undo.", "Replaced {n} matches in scripts. {undo} to undo.", n, undo = self.undo_key())
                 });
             }
+            "script.replace_in" => {
+                let n = v["replaced"].as_u64().unwrap_or(0);
+                let undo = self.undo_key();
+                self.status_ok(if v["cleared"] == true {
+                    trn!("Replaced {n} match and cleared the script — {undo} to undo", "Replaced {n} matches and cleared the script — {undo} to undo", n, undo = undo)
+                } else {
+                    trn!("Replaced {n} match in the script — {undo} to undo", "Replaced {n} matches in the script — {undo} to undo", n, undo = undo)
+                });
+            }
             _ => {}
         }
     }
@@ -4016,6 +4036,12 @@ impl App {
         if id == "script.find" {
             // Edit › Find in Scripts: its window (headless, the command searches).
             crate::script_find::open(self);
+            return;
+        }
+        if id == "script.find_in" {
+            // Edit › Find in Script (Cmd/Ctrl+F in the editor): the bar above the code
+            // (headless, the command finds in the one script).
+            crate::script_find_bar::open(self);
             return;
         }
         if id == "publish.settings_get" {
@@ -4472,6 +4498,21 @@ impl App {
         }
         // While the shortcut editor records a key, every key press belongs to it.
         if self.modal_open() || self.key_capture.is_some() {
+            return;
+        }
+        // Cmd/Ctrl+F finds in the open script when the keyboard is in the Actions panel (#728);
+        // its text fields give every other key to themselves. Elsewhere it stays Edit › Find and
+        // Replace, so Cmd/Ctrl+F on the stage is unchanged.
+        let in_script = self.panel_visible(crate::dock::Panel::Actions) && (self.actions.focused || self.script_nav.editor.is_some_and(|id| ctx.memory(|m| m.has_focus(id))));
+        if in_script && ctx.input(|i| i.modifiers.command && i.key_pressed(Key::F)) {
+            ctx.input_mut(|i| {
+                i.consume_key(Modifiers::COMMAND, Key::F);
+            });
+            if self.script_bar.open {
+                self.script_bar.focus_find = true;
+            } else {
+                crate::script_find_bar::open(self);
+            }
             return;
         }
         // Alt+letter opens a menu (ADR 0064), before the tool letters: egui would match those
