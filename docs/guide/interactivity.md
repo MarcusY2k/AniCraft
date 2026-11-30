@@ -183,6 +183,27 @@ Above the code, the panel says either **Runs in Test Movie and the HTML canvas e
 **Doesn't run** with each problem, its line and its column. Click a problem to put the cursor
 there; lines with problems are marked by their numbers.
 
+### Finding and replacing in the open script
+
+With the keyboard in the code, **Cmd/Ctrl+F** opens a find bar above the editor; **Edit › Find
+in Script** does the same from the menu. Type what to find: every match is highlighted in the
+code as you type, the current one is set apart, and the bar says `Match 2 of 5` (or `No
+matches`). **Next** and **Previous** move between the matches and wrap round at the ends; Enter
+in the Find field is the same as Next.
+
+**Match case**, **Whole word** and **Regular expression** narrow or widen the search. A pattern
+runs in linear time and is size-limited, so no pattern can hang the editor, and one that isn't a
+pattern is reported in the bar rather than finding nothing.
+
+**Replace mode** adds the replacement field. **Replace** changes the current match and moves on
+to the next match; **Replace All** changes every match in the script in one undo step, and the
+bar and status bar say how many changed. With a regular expression, `$1` and `${name}` put back
+a group; without one, the replacement is inserted as written. A replacement that would make the
+script pass the size limit is refused whole, and a script left blank is cleared.
+
+**Find in Scripts** in the bar opens the window that searches every script (below). **Escape**
+closes the bar and puts the keyboard back in the code.
+
 ### Finding text in every script
 
 **Edit › Find in Scripts** opens a window that searches the text of every frame script in the

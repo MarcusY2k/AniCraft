@@ -30,6 +30,9 @@ pub struct State {
     /// The keyframe whose action list is open while it holds no actions yet: an empty list is
     /// no list in the document, so the choice lives here until the first action is added.
     pub list_at: Option<KeyAt>,
+    /// Whether the keyboard was in this panel last frame, so Cmd/Ctrl+F finds in the script
+    /// here and in the whole document elsewhere (#728).
+    pub focused: bool,
 }
 
 /// A keyframe: its timeline (a symbol's, or the scene's), layer and first frame.
@@ -71,6 +74,8 @@ pub fn panel(app: &mut App, ui: &mut egui::Ui) {
         // Too short for both: the panel scrolls, and the code has a height of its own.
         egui::ScrollArea::vertical().id_salt("act_narrow").auto_shrink([false, false]).show(ui, |ui| stacked(app, ui));
     }
+    // Who has the keyboard, for the next frame: Cmd/Ctrl+F in this panel finds in the script.
+    app.actions.focused = ui.ctx().memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id)).is_some_and(|r| ui.max_rect().contains(r.rect.center()));
 }
 
 /// Panel width from which the script navigator sits beside the editor; narrower, above it.
@@ -328,10 +333,15 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
     if let Some(s) = src {
         script_status(ui, s, &links, &shown, editor_id, runs_when(s));
     }
+    // Find and replace in this script, above the code (#728). A replace changes `edited` too,
+    // so the code drawn below shows the document as it now is.
+    let raw = src.map(|s| s.text.as_str()).unwrap_or("");
+    crate::script_find_bar::show(app, ui, &t.base, editor_id, raw, &mut edited);
+    let (marks, current) = app.script_bar.marks(&edited);
     // The code takes the height left, less the readout under it.
     let room = ui.available_height();
     let width = ui.available_width();
-    let mut editor = |ui: &mut egui::Ui| CodeEditor::new(editor_id, &mut edited).name(tr!("Frame script")).hint(tr!("// Type or paste a frame script")).problems(&bad).rows(12).show(ui).changed();
+    let mut editor = |ui: &mut egui::Ui| CodeEditor::new(editor_id, &mut edited).name(tr!("Frame script")).hint(tr!("// Type or paste a frame script")).problems(&bad).marks(&marks, current).rows(12).show(ui).changed();
     let changed = if room.is_finite() { ui.allocate_ui(egui::vec2(width, (room - STATUS_H).max(0.0)), |ui| editor(ui)).inner } else { editor(ui) };
     // The caret, where egui keeps it for this editor.
     let at = egui::text_edit::TextEditState::load(ui.ctx(), editor_id).and_then(|st| st.cursor.char_range()).map_or(0, |r| r.primary.index.into());

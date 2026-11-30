@@ -21,6 +21,13 @@ const MIN_HEIGHT: f32 = 120.0;
 /// The editor's height when the panel gives it no bound (it sits in a scroll area).
 const UNBOUNDED_HEIGHT: f32 = 320.0;
 
+/// A span of the code marked by the find bar: byte offsets in the text shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub start: usize,
+    pub end: usize,
+}
+
 /// A code editor: the text, its line numbers and syntax colouring.
 pub struct CodeEditor<'a> {
     id: egui::Id,
@@ -29,13 +36,22 @@ pub struct CodeEditor<'a> {
     hint: String,
     problems: Option<&'a BTreeSet<u32>>,
     rows: usize,
+    marks: &'a [Mark],
+    current: Option<usize>,
 }
 
 impl<'a> CodeEditor<'a> {
     /// An editor for `text`, with `id` kept for its cursor and selection (the same id lets a
     /// problem link move the caret there).
     pub fn new(id: egui::Id, text: &'a mut String) -> Self {
-        Self { id, text, name: String::new(), hint: String::new(), problems: None, rows: 12 }
+        Self { id, text, name: String::new(), hint: String::new(), problems: None, rows: 12, marks: &[], current: None }
+    }
+
+    /// The find bar's matches, highlighted behind the code, `current` of them set apart.
+    pub fn marks(mut self, marks: &'a [Mark], current: Option<usize>) -> Self {
+        self.marks = marks;
+        self.current = current;
+        self
     }
 
     /// The name a screen reader says.
@@ -64,7 +80,7 @@ impl<'a> CodeEditor<'a> {
 
     /// Shows the editor and returns its response (`changed` when the text was edited).
     pub fn show(self, ui: &mut egui::Ui) -> egui::Response {
-        let Self { id, text, name, hint, problems, rows } = self;
+        let Self { id, text, name, hint, problems, rows, marks, current } = self;
         let lines = text.split('\n').count().max(1);
         // The code fills the height left in the panel, so a bigger window shows more of it.
         // Inside a scroll area the height left is unbounded: then a fixed height, as before.
@@ -82,7 +98,7 @@ impl<'a> CodeEditor<'a> {
                     gutter(ui, lines, problems);
                     let code = font(Type::Path);
                     let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
-                        let job = layout_job(buf.as_str(), &spans, &code, wrap);
+                        let job = layout_job(buf.as_str(), &spans, &code, wrap, marks, current);
                         ui.fonts_mut(|f| f.layout_job(job))
                     };
                     let mut editor = egui::TextEdit::multiline(text)
@@ -125,16 +141,56 @@ fn gutter(ui: &mut egui::Ui, lines: usize, problems: Option<&BTreeSet<u32>>) {
 /// The source laid out with one colour per span, in the editor's font. If the spans don't match
 /// `text` (the buffer changed between the scan and layout), the text is shown plainly rather
 /// than coloured from stale ranges.
-fn layout_job(text: &str, spans: &[Span], font: &egui::FontId, wrap: f32) -> LayoutJob {
+///
+/// `marks` (the find bar's matches, sorted and not overlapping) are drawn behind the code in
+/// [`T::accent_dim`], and the one at index `current` in [`T::selection`] with the text in
+/// [`T::on_fill`], so every match shows and the one Next and Previous are on stands out.
+fn layout_job(text: &str, spans: &[Span], font: &egui::FontId, wrap: f32, marks: &[Mark], current: Option<usize>) -> LayoutJob {
     let mut job = LayoutJob { wrap: TextWrapping { max_width: wrap, ..Default::default() }, ..Default::default() };
     if !covers(text, spans) {
         job.append(text, 0.0, TextFormat { font_id: font.clone(), color: T.text, ..Default::default() });
         return job;
     }
-    for span in spans {
-        if let Some(part) = text.get(span.start..span.end) {
-            job.append(part, 0.0, TextFormat { font_id: font.clone(), color: colour(span.kind), ..Default::default() });
+    let (mut si, mut mi, mut at) = (0usize, 0usize, 0usize);
+    while at < text.len() {
+        while si < spans.len() && spans[si].end <= at {
+            si += 1;
         }
+        while mi < marks.len() && marks[mi].end <= at {
+            mi += 1;
+        }
+        let Some(span) = spans.get(si) else { break };
+        let mark = marks.get(mi).filter(|m| m.start <= at);
+        let mut end = span.end;
+        match mark {
+            Some(m) => end = end.min(m.end),
+            None => {
+                if let Some(m) = marks.get(mi) {
+                    end = end.min(m.start.max(at));
+                }
+            }
+        }
+        if end <= at {
+            // A span that doesn't advance (it shouldn't happen): go on rather than loop.
+            at = span.end.max(at + 1);
+            continue;
+        }
+        let is_current = mark.is_some() && current == Some(mi);
+        let (colour, background) = match mark {
+            Some(_) if is_current => (T.on_fill, T.selection),
+            Some(_) => (colour(span.kind), T.accent_dim),
+            None => (colour(span.kind), egui::Color32::TRANSPARENT),
+        };
+        if let Some(part) = text.get(at..end) {
+            job.append(part, 0.0, TextFormat { font_id: font.clone(), color: colour, background, ..Default::default() });
+        }
+        at = end;
+    }
+    // Anything the spans left out (they cover the text, so nothing): shown plainly.
+    if at < text.len()
+        && let Some(rest) = text.get(at..)
+    {
+        job.append(rest, 0.0, TextFormat { font_id: font.clone(), color: T.text, ..Default::default() });
     }
     job
 }
@@ -207,7 +263,7 @@ mod tests {
     #[test]
     fn the_text_is_laid_out_unchanged_in_its_syntax_colours() {
         let src = "var n:int = 1; // count";
-        let job = layout_job(src, &highlight::spans(src), &font(Type::Path), 200.0);
+        let job = layout_job(src, &highlight::spans(src), &font(Type::Path), 200.0, &[], None);
         assert_eq!(job.text, src, "colouring never changes the text");
         assert_eq!(section_colour(&job, "var"), T.code_keyword);
         assert_eq!(section_colour(&job, "int"), T.code_builtin);
@@ -221,8 +277,23 @@ mod tests {
         let src = "var n:int = 1;";
         let stale = highlight::spans("something else entirely");
         assert!(!covers(src, &stale));
-        let job = layout_job(src, &stale, &font(Type::Path), 200.0);
+        let job = layout_job(src, &stale, &font(Type::Path), 200.0, &[], None);
         assert_eq!(job.text, src);
         assert!(job.sections.iter().all(|s| s.format.color == T.text));
+    }
+
+    #[test]
+    fn find_marks_show_behind_the_code_and_the_current_one_stands_out() {
+        let src = "stop(); stop();";
+        let marks = [super::Mark { start: 0, end: 4 }, super::Mark { start: 8, end: 12 }];
+        let job = layout_job(src, &highlight::spans(src), &font(Type::Path), 200.0, &marks, Some(1));
+        assert_eq!(job.text, src, "marking never changes the text");
+        let first = job.sections.iter().find(|s| s.byte_range.start.0 == 0).expect("the first match");
+        assert_eq!(first.format.background, T.accent_dim, "the first match is marked");
+        assert_ne!(first.format.color, T.on_fill, "matches that aren't current keep their syntax colour");
+        let current = job.sections.iter().find(|s| s.byte_range.start.0 == 8).expect("the current match");
+        assert_eq!((current.format.background, current.format.color), (T.selection, T.on_fill), "the current match is set apart");
+        let plain = job.sections.iter().find(|s| (4..=7).contains(&s.byte_range.start.0)).expect("between the matches");
+        assert_eq!(plain.format.background, egui::Color32::TRANSPARENT);
     }
 }
