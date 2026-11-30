@@ -166,6 +166,23 @@ moves into the editor, and **Alt+F9** moves the keyboard between the tree and th
 sits above the editor. The same places are listed by `script.list` and reached by `find.goto`
 from the CLI and MCP.
 
+### Keeping scripts open
+
+Above the editor, the first tab, **Following frame**, always shows the script at the timeline's
+selection. Press **Pin** (**Ctrl+Shift+=**) to keep the current script open: it gets a tab of its
+own, named with the scene or symbol, layer and frame it lives in, and it stays on that keyframe
+while you move the playhead, pick another layer, or enter and leave a symbol. Pin several to work
+between them; pinning a script that is already pinned brings its tab forward instead of adding a
+second one. Each tab keeps its own caret and scroll, so going back to a tab puts you where you
+were typing.
+
+Press **Unpin** on a tab, or **Pin** while its tab is in front, to close it; **Unpin All** closes
+every pinned tab (**Ctrl+Shift+-** unpins the one in front). Edits in a pinned tab save to that
+tab's keyframe, not to the frame selected on the timeline. If a pinned script's keyframe, layer,
+scene or symbol is deleted, the tab says so and can be closed; if the keyframe is changed to an
+action list or a plug-in entry, the tab shows what it runs instead of code. Pinning is view state:
+it is not saved in the document and is not an undo step.
+
 ```actionscript
 stop();
 var score:int = 0;

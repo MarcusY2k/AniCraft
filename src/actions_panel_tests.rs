@@ -8,7 +8,7 @@ use crate::script_navigator_tests::{Ui, movie, open_panel, script};
 use anicraft_engine::Session;
 use anicraft_engine::doc::actions::{ButtonEvent, FrameScript};
 use anicraft_engine::doc::{ElementKind, sample};
-use egui::accesskit::{Action, NodeId};
+use egui::accesskit::{Action, NodeId, Role};
 use egui::Event;
 use serde_json::json;
 use std::collections::HashSet;
@@ -37,6 +37,14 @@ impl Ui {
     fn held(&self, layer: u64, frame: u32) -> Option<FrameScript> {
         let l = self.app.s.timeline().layer(anicraft_engine::doc::LayerId(layer))?;
         l.keyframe_at(frame)?.script.clone()
+    }
+
+    /// The column the caret readout under the code says.
+    fn caret_col(&self) -> Option<u32> {
+        self.texts().iter().find_map(|t| {
+            let at = t.find("Col ")?;
+            t.get(at + 4..)?.split_whitespace().next()?.parse().ok()
+        })
     }
 }
 
@@ -274,3 +282,167 @@ fn an_input_texts_change_event_is_edited_in_properties() {
     assert_eq!(field(&ui), Some(0));
 }
 
+// ----- pinned scripts (#720) ----------------------------------------------------------------
+
+/// A movie with a script called `pinned();` on the top layer of the first scene, so a pinned
+/// tab's text is easy to tell from every other script's.
+fn two_scenes() -> (anicraft_engine::Session, u64, u64) {
+    let mut s = movie();
+    s.execute("scene.select", &json!({"scene": 0})).unwrap();
+    let top = s.timeline().layers[0].id.0;
+    script(&mut s, None, top, 0, "pinned();");
+    let credits = s.doc.scenes[1].timeline.layers[0].id.0;
+    (s, top, credits)
+}
+
+#[test]
+fn pinning_keeps_the_script_in_front_while_the_selection_moves_and_unpins_cleanly() {
+    let (s, top, credits) = two_scenes();
+    let mut ui = open_panel(s);
+    let layer_name = ui.app.s.timeline().layer(anicraft_engine::doc::LayerId(top)).unwrap().name.clone();
+    let tab = format!("Scene 1 › {layer_name}:1");
+    assert_eq!(ui.editor().as_deref(), Some("pinned();"));
+    ui.click("Pin");
+    assert_eq!(ui.app.s.script_pins.len(), 1, "one tab");
+    assert!(ui.has(&tab), "the tab names where the script lives: {:?}", ui.texts());
+    let tab_node = ui.nodes.values().find(|n| n.label() == Some(tab.as_str())).expect("the tab's node");
+    assert_eq!(tab_node.role(), Role::Tab, "a tab reads as a tab");
+    assert_eq!(tab_node.is_selected(), Some(true), "the tab in front says so");
+    let pin_node = ui.nodes.values().find(|n| n.label() == Some("Pin")).expect("the pin button's node");
+    assert_eq!(pin_node.role(), Role::Button);
+    assert_eq!(pin_node.toggled(), Some(true.into()), "the pin button shows pressed while a pinned tab is in front");
+    // Move to the scene's other script: the pinned tab stays on the first.
+    ui.app.run("find.goto", json!({"scene": 1, "layer": credits, "frame": 4}));
+    ui.settle();
+    assert_eq!(ui.editor().as_deref(), Some("pinned();"), "the pinned script is still in front, whatever is selected: {:?}", ui.texts());
+    // The leading tab follows the selection.
+    ui.click("Following frame");
+    assert_eq!(ui.editor().as_deref(), Some("stop();"), "the following view shows the credits script");
+    // A pinned tab brings its script back, and moving there again does not duplicate it.
+    ui.click(&tab);
+    assert_eq!(ui.editor().as_deref(), Some("pinned();"));
+    ui.app.run("find.goto", json!({"scene": 0, "layer": top, "frame": 0}));
+    ui.settle();
+    ui.click("Following frame");
+    ui.click("Pin");
+    assert_eq!(ui.app.s.script_pins.len(), 1, "pinning an already-pinned script switches to it: {:?}", ui.texts());
+    // Unpin All closes the tabs and leaves the following view.
+    ui.app.run("find.goto", json!({"scene": 1, "layer": credits, "frame": 4}));
+    ui.settle();
+    ui.click("Following frame");
+    ui.click("Pin");
+    assert_eq!(ui.app.s.script_pins.len(), 2);
+    ui.click("Unpin All");
+    assert!(ui.app.s.script_pins.is_empty() && ui.app.s.script_pin_active.is_none());
+    assert!(ui.has("Following frame"));
+    assert_eq!(ui.editor().as_deref(), Some("stop();"), "the following view is still there");
+}
+
+#[test]
+fn pinned_tabs_say_which_scene_or_symbol_their_layer_and_frame_are_in() {
+    let mut s = movie();
+    s.execute("scene.select", &json!({"scene": 0})).unwrap();
+    let top = s.timeline().layers[0].id.0;
+    s.execute("layer.rename", &json!({"layer": top, "name": "Layer 1"})).unwrap();
+    script(&mut s, None, top, 0, "stop();");
+    // The second scene gets the same layer name and a script on its first frame too.
+    let credits = s.doc.scenes[1].timeline.layers[0].id.0;
+    s.execute("scene.select", &json!({"scene": 1})).unwrap();
+    s.execute("layer.select", &json!({"layer": credits})).unwrap();
+    s.execute("timeline.goto", &json!({"frame": 0})).unwrap();
+    s.execute("timeline.insert_keyframe", &json!({})).unwrap();
+    script(&mut s, None, credits, 0, "play();");
+    s.execute("scene.select", &json!({"scene": 0})).unwrap();
+    let mut ui = open_panel(s);
+    ui.app.run("script.pin", json!({"scene": 0, "layer": top, "frame": 0}));
+    ui.app.run("script.pin", json!({"scene": 1, "layer": credits, "frame": 0}));
+    ui.settle();
+    // The same layer name and frame in two scenes are told apart by the scene they are in.
+    assert!(ui.has("Scene 1 › Layer 1:1"), "{:?}", ui.texts());
+    assert!(ui.has("Credits › Layer 1:1"), "{:?}", ui.texts());
+    // A symbol's script says the symbol, not the scene it was pinned from.
+    let loose = ui
+        .app
+        .s
+        .doc
+        .library
+        .iter()
+        .find(|x| x.name == "Loose")
+        .map(|x| (x.id.0, x.timeline.layers[0].id.0, x.timeline.layers[0].name.clone()))
+        .expect("the unplaced symbol");
+    ui.app.run("script.pin", json!({"symbol": loose.0, "layer": loose.1, "frame": 0}));
+    ui.settle();
+    assert!(ui.has(&format!("Loose › {}:1", loose.2)), "{:?}", ui.texts());
+}
+
+#[test]
+fn editing_a_pinned_tab_writes_its_own_keyframe_not_the_playhead() {
+    let (s, top, credits) = two_scenes();
+    let mut ui = open_panel(s);
+    ui.app.run("script.pin", json!({"scene": 0, "layer": top, "frame": 0}));
+    // The selection moves to the other scene and its script, while the pin stays in front.
+    ui.app.run("find.goto", json!({"scene": 1, "layer": credits, "frame": 4}));
+    ui.settle();
+    assert_eq!(ui.editor().as_deref(), Some("pinned();"), "the pinned script is the one shown");
+    let editor = ui.nodes.iter().find(|(_, n)| n.label() == Some("Frame script")).map(|(id, _)| *id).expect("the editor");
+    ui.act(editor, Action::Focus);
+    ui.frame(vec![Event::Text("x".into())]);
+    ui.settle();
+    let text = |ui: &Ui, scene: usize, layer: u64, frame: u32| -> Option<String> {
+        ui.app
+            .s
+            .doc
+            .scenes
+            .get(scene)?
+            .timeline
+            .layer(anicraft_engine::doc::LayerId(layer))?
+            .keyframe_at(frame)?
+            .script
+            .as_ref()
+            .and_then(FrameScript::source)
+            .map(|s| s.text.clone())
+    };
+    assert!(text(&ui, 0, top, 0).is_some_and(|t| t.contains('x')), "the pinned scene's keyframe was edited: {:?}", text(&ui, 0, top, 0));
+    assert_eq!(text(&ui, 1, credits, 4).as_deref(), Some("stop();"), "the frame under the playhead was not");
+}
+
+#[test]
+fn each_view_keeps_its_own_caret_while_another_tab_is_in_front() {
+    let (s, top, credits) = two_scenes();
+    let mut ui = open_panel(s);
+    ui.app.run("script.pin", json!({"scene": 0, "layer": top, "frame": 0}));
+    ui.app.run("script.pin", json!({"scene": 1, "layer": credits, "frame": 4}));
+    ui.settle();
+    let first = "Scene 1 › ".to_string() + ui.app.s.doc.scenes[0].timeline.layer(anicraft_engine::doc::LayerId(top)).unwrap().name.as_str() + ":1";
+    let second =
+        "Credits › ".to_string() + ui.app.s.doc.scenes[1].timeline.layer(anicraft_engine::doc::LayerId(credits)).unwrap().name.as_str() + ":5";
+    // Type in the second tab, leaving its caret after what was typed.
+    let editor = ui.nodes.iter().find(|(_, n)| n.label() == Some("Frame script")).map(|(id, _)| *id).expect("the editor");
+    ui.act(editor, Action::Focus);
+    ui.frame(vec![Event::Text("abc".into())]);
+    ui.settle();
+    let typed = ui.caret_col().expect("a caret readout");
+    assert!(typed > 1, "the caret moved after the typed text: {typed}");
+    // The first tab has its own caret at the start; going back to the second restores it.
+    ui.click(&first);
+    assert_eq!(ui.editor().as_deref(), Some("pinned();"), "the first pinned script");
+    let first_col = ui.caret_col().expect("a caret readout");
+    assert!(first_col < typed, "the first tab kept its own caret at {first_col}, not {typed}");
+    ui.click(&second);
+    assert_eq!(ui.caret_col(), Some(typed), "the second tab's caret is where it was left");
+}
+
+#[test]
+fn a_pinned_keyframe_that_becomes_an_action_list_says_so_and_can_be_unpinned() {
+    let (s, top, _) = two_scenes();
+    let mut ui = open_panel(s);
+    ui.app.run("script.pin", json!({"scene": 0, "layer": top, "frame": 0}));
+    ui.settle();
+    ui.app.run("actions.set", json!({"scene": 0, "layer": top, "frame": 0, "actions": [{"op": "stop"}]}));
+    ui.settle();
+    assert!(ui.has("This keyframe runs an action list, not code."), "the pinned tab says what the keyframe holds now: {:?}", ui.texts());
+    assert_eq!(ui.app.s.script_pins.len(), 1, "the tab stays, so it can be unpinned");
+    assert!(ui.editor().is_none(), "no code editor for an action list");
+    ui.click("Pin");
+    assert!(ui.app.s.script_pins.is_empty() && ui.app.s.script_pin_active.is_none(), "the pressed Pin button unpins it");
+}
