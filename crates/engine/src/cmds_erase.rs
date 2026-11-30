@@ -316,10 +316,13 @@ pub(crate) fn erasable_layers(s: &Session) -> Vec<(anicraft_doc::LayerId, usize)
 /// the visible, unlocked layers' keyframes at the playhead (raw shapes, objects, symbols, text).
 fn erase_all(s: &mut Session, _: &Value) -> Result<Value> {
     let layers = erasable_layers(s);
-    let (scene, frame) = (s.scene, s.frame);
+    let (scene, frame, auto_key) = (s.scene, s.frame, s.auto_keyframe);
     let mut erased = 0;
     for (id, _) in &layers {
         let Some(layer) = crate::editing::edited_mut(&mut s.doc, scene, &s.editing).ok().and_then(|tl| tl.layer_mut(*id)) else { continue };
+        if auto_key && layer.keyframe_at(frame).is_some_and(|k| !k.elements.is_empty() && k.start != frame && k.motion.is_none() && k.tween.is_none()) {
+            crate::cmds_timeline::insert_keyframe_at(layer, frame, true)?;
+        }
         let Some(i) = layer.keyframe_index_at(frame) else { continue };
         let Some(kf) = layer.keyframe_mut(i) else { continue };
         erased += kf.elements.len();
