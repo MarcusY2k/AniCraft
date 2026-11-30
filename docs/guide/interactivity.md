@@ -179,6 +179,10 @@ moves into the editor, and **Alt+F9** moves the keyboard between the tree and th
 sits above the editor. The same places are listed by `script.list` and reached by `find.goto`
 from the CLI and MCP.
 
+### Insert an instance path
+
+Above the code, **Insert Instance Path** opens a window of the named movie clips and buttons this timeline can reach, including instances nested inside a named movie clip. **Relative** is a path from this timeline, such as `ball_mc.wheel_mc`. **Absolute** starts at the main timeline, such as `root.ball_mc.wheel_mc`. Click a row, or press **Enter**, and that path is written at the caret. A selection is replaced. It is one undo step. The arrow keys move through the list, and **Esc** closes the window and returns to the editor. On a keyframe that has no script yet, inserting a path keeps one, the same as typing the first line. `script.insert_instance_path` lists the same tree for scripts and assistants; writing the text is `script.set`.
+
 ```actionscript
 stop();
 var score:int = 0;

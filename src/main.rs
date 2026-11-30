@@ -64,6 +64,7 @@ mod gradient_tool;
 mod icons;
 mod frame_actions;
 mod instance_events;
+mod instance_path;
 mod keymap;
 #[cfg(not(target_arch = "wasm32"))]
 mod launch_profile;
