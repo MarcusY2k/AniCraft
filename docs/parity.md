@@ -402,6 +402,7 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 | Debugger: breakpoints, stepping, variables | **missing** | `trace` and the Output panel only (P-031). |
 | Compiler errors and warnings panel | **done** | In the Actions panel and Output. |
 | Code hints and completion | **missing**? | Problems are shown by line; no completion or syntax colouring was found (P-051). |
+| Script editor: format code | **partial** | `script.format` reformats a keyframe's ActionScript 3.0 script in one undo step (block indentation, spaces around operators and after `if`/`for`, one statement per line, multi-line arrays laid out, comments kept); options for brace placement, chained calls, array indentation and keyword spacing. Missing: a button and menu item in the Actions panel ([#733](https://github.com/storytold/anicraft/issues/733)) and the options in Settings ([#731](https://github.com/storytold/anicraft/issues/731)). | yes (`script.format`) |
 | Document class and symbol classes | **partial** | Names are kept; class files don't run. |
 | Components (buttons, lists, sliders, video players) | **won't do** | A widget set for a retired runtime. |
 | Runtime targets and their APIs (the desktop and mobile runtime, the browser plug-in) | **won't do** | Retired or proprietary runtimes. |

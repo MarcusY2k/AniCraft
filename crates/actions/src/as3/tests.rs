@@ -493,6 +493,8 @@ fn hostile_input_never_panics_and_ends_quickly() {
             at = span.end;
         }
         assert_eq!(at, src.len(), "{src:?}: colouring covers every byte");
+        // Formatting token soup must never panic and must end quickly.
+        let _ = format(&src, &Options::default());
         if let Ok(c) = compile(&src) {
             compiled += 1;
             // What compiles runs, within its fuel, whatever it is.
@@ -509,6 +511,7 @@ fn hostile_input_never_panics_and_ends_quickly() {
         let text = String::from_utf8_lossy(&bytes);
         let _ = highlight::spans(&text);
         let _ = compile(&text);
+        let _ = format(&text, &Options::default());
     }
     assert!(compiled > 0, "some soup should compile (empty scripts at least)");
     assert!(t0.elapsed().as_secs_f32() < 20.0, "fuzzing took {:?}", t0.elapsed());

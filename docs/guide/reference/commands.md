@@ -855,6 +855,8 @@ These commands have no menu item: the panels, the stage and the timeline use the
   Parameters: `{text?: bool (default true)} every kept script in every scene and symbol, with its text, whether it runs and its problems, plus the document's script language, symbol linkage classes and the document class`
 - **Check Frame Script** `script.check`
   Parameters: ``{text: the script, language?: actionscript3|actionscript1or2|other (default: the document's script language)} whether it would run (the ActionScript 3.0 subset, ADR 0013), its problems with line and column, what is ignored, the names it takes from other frames of its timeline (`uses`), and what it compiles to (`steps`, `program`); changes nothing``
+- **Format Frame Script** `script.format` · changes the document
+  Parameters: ``{symbol?, layer?, frame?, brace_next_line?, break_chained_calls?, keep_array_indentation?, space_after_keywords? (default true)} reformats the keyframe's ActionScript 3.0 script in place, one undo step: block indentation, spaces around operators and after `if` and `for`, one statement per line, multi-line arrays laid out, comments kept; what the script does is unchanged``
 - **Set Script Class** `script.set_class` · changes the document
   Parameters: `{symbol?: id (default: the document), class: dotted class name ("" clears), base?: the class it extends} sets a symbol's linkage class, or the document class; kept as text, not run`
 - **List History Steps** `macro.history`
