@@ -8,8 +8,8 @@ use crate::script_navigator_tests::{Ui, movie, open_panel, script};
 use anicraft_engine::Session;
 use anicraft_engine::doc::actions::{ButtonEvent, FrameScript};
 use anicraft_engine::doc::{ElementKind, sample};
-use egui::accesskit::{Action, NodeId};
-use egui::Event;
+use egui::accesskit::{Action, Node, NodeId, Role};
+use egui::{Event, Key, Modifiers};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -256,6 +256,102 @@ fn no_events_section_for_several_selected_or_none() {
     ui.app.run("edit.deselect", json!({}));
     ui.settle();
     assert!(!ui.has("Events"), "nothing selected: {:?}", ui.texts());
+}
+
+/// The path text in an instance row: the name, then the path that would be inserted.
+fn path_of(label: &str) -> &str {
+    label.split_once(',').map(|(_, path)| path.trim()).unwrap_or(label)
+}
+
+fn has_root_segment(path: &str) -> bool {
+    path.split('.').any(|part| part.trim() == "root" || part.trim() == "_root")
+}
+
+/// Rows of the Insert Instance Path tree. The script navigator uses the same role, so the
+/// name is what tells them apart.
+fn path_rows(ui: &Ui) -> Vec<(NodeId, String, Node)> {
+    ui.items().into_iter().filter(|(_, label, _)| label.starts_with("ball_mc") || label.starts_with("wheel_mc")).collect()
+}
+
+fn click_insert(ui: &mut Ui) {
+    let id = ui.nodes.iter().find(|(_, n)| n.role() == Role::Button && n.label() == Some("Insert Instance Path")).map(|(id, _)| *id).unwrap_or_else(|| panic!("no Insert Instance Path button: {:?}", ui.texts()));
+    ui.act(id, Action::Click);
+}
+
+/// A movie clip `ball_mc` that holds `wheel_mc`, on an empty keyframe.
+fn ball_and_wheel() -> Session {
+    let mut s = Session::new(anicraft_engine::doc::Document::default());
+    let wheel = s.execute("library.new_symbol", &json!({"name": "Wheel", "kind": "movie_clip", "edit": false})).unwrap()["symbol"].as_u64().unwrap();
+    let ball = s.execute("library.new_symbol", &json!({"name": "Ball", "kind": "movie_clip", "edit": false})).unwrap()["symbol"].as_u64().unwrap();
+    s.execute("symbol.edit", &json!({"symbol": ball})).unwrap();
+    let el = s.execute("library.place", &json!({"symbol": wheel})).unwrap()["element"].as_u64().unwrap();
+    s.execute("instance.set_name", &json!({"element": el, "name": "wheel_mc"})).unwrap();
+    s.execute("symbol.exit", &json!({"all": true})).unwrap();
+    let el = s.execute("library.place", &json!({"symbol": ball})).unwrap()["element"].as_u64().unwrap();
+    s.execute("instance.set_name", &json!({"element": el, "name": "ball_mc"})).unwrap();
+    s
+}
+
+#[test]
+fn choosing_an_instance_inserts_its_path_at_the_caret_and_escape_returns_to_the_editor() {
+    let mut ui = open_panel(ball_and_wheel());
+    let layer = ui.app.s.timeline().layers[0].id.0;
+    assert!(ui.held(layer, 0).is_none(), "the keyframe has no script yet");
+    click_insert(&mut ui);
+    let rows = path_rows(&ui);
+    let ball = rows.iter().find(|(_, label, _)| label.starts_with("ball_mc")).expect("the outer instance");
+    let wheel = rows.iter().find(|(_, label, _)| label.starts_with("wheel_mc")).expect("the instance inside it");
+    assert!(wheel.2.level() > ball.2.level(), "nested under the outer instance: {:?}", rows.iter().map(|r| (r.1.clone(), r.2.level())).collect::<Vec<_>>());
+    assert!(ui.focused_label().is_some_and(|l| l.starts_with("ball_mc")), "the list takes the keyboard: {:?}", ui.focused_label());
+    // Escape closes the window and the editor has the keyboard again.
+    ui.press(Key::Escape, Modifiers::NONE);
+    assert!(!ui.has("Relative"), "the window is closed: {:?}", ui.texts());
+    assert_eq!(ui.focused_label().as_deref(), Some("Frame script"));
+    click_insert(&mut ui);
+    ui.click("Absolute");
+    let absolute = path_rows(&ui).into_iter().find(|(_, label, _)| label.starts_with("wheel_mc")).expect("the inner row").1;
+    let absolute_path = path_of(&absolute);
+    assert!(has_root_segment(absolute_path) && absolute_path.contains("ball_mc"), "{absolute}");
+    ui.click("Relative");
+    let relative = path_rows(&ui).into_iter().find(|(_, label, _)| label.starts_with("wheel_mc")).expect("the inner row").1;
+    let relative_path = path_of(&relative);
+    assert!(!has_root_segment(relative_path), "{relative}");
+    let (outer_at, inner_at) = (relative_path.find("ball_mc"), relative_path.find("wheel_mc"));
+    assert!(outer_at < inner_at, "the outer name comes first: {relative_path}");
+    let wheel_id = path_rows(&ui).into_iter().find(|(_, label, _)| label.starts_with("wheel_mc")).expect("the inner row").0;
+    ui.act(wheel_id, Action::Click);
+    let text = ui.editor().unwrap_or_default();
+    assert!(text.find("ball_mc") < text.find("wheel_mc") && !has_root_segment(&text), "{text}");
+    assert!(matches!(ui.held(layer, 0), Some(FrameScript::Source(s)) if s.text.find("ball_mc") < s.text.find("wheel_mc")), "an empty keyframe gains the script: {:?}", ui.held(layer, 0));
+    assert!(!ui.has("Relative"), "choosing a row closes the window");
+    assert_eq!(ui.focused_label().as_deref(), Some("Frame script"), "the editor takes the keyboard");
+    ui.app.run("edit.undo", json!({}));
+    ui.settle();
+    assert_eq!(ui.editor().unwrap_or_default(), "");
+    assert!(ui.held(layer, 0).is_none(), "that insert was one undo step");
+    // Down from the outer instance, then Enter, inserts the inner path.
+    click_insert(&mut ui);
+    assert!(ui.focused_label().is_some_and(|l| l.starts_with("ball_mc")), "{:?}", ui.focused_label());
+    ui.press(Key::ArrowDown, Modifiers::NONE);
+    assert!(ui.focused_label().is_some_and(|l| l.starts_with("wheel_mc")), "{:?}", ui.focused_label());
+    ui.press(Key::Enter, Modifiers::NONE);
+    let typed = ui.editor().unwrap_or_default();
+    assert!(typed.find("ball_mc") < typed.find("wheel_mc") && !has_root_segment(&typed), "{typed}");
+    assert_eq!(ui.focused_label().as_deref(), Some("Frame script"));
+    assert!(!ui.has("Relative"));
+}
+
+#[test]
+fn splicing_a_path_keeps_what_is_around_the_caret_and_counts_characters() {
+    let (mid, caret) = crate::instance_path::splice("abécd", 1, 3, "XY");
+    assert!(mid.starts_with("aXY") && mid.ends_with("cd"), "{mid}");
+    assert_eq!(caret, mid.find('c').expect("the kept suffix"), "the caret sits just after the inserted text");
+    let (rev, _) = crate::instance_path::splice("abécd", 3, 1, "XY");
+    assert_eq!(rev, mid, "a selection either way covers the same span");
+    let (inside, at) = crate::instance_path::splice("éé", 1, 1, "z");
+    assert_eq!(inside.chars().nth(1), Some('z'));
+    assert!(inside.starts_with('é') && inside.ends_with('é'));
+    assert_eq!(at, 2, "one character, not the bytes of é");
 }
 
 #[test]

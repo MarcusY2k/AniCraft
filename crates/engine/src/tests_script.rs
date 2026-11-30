@@ -204,7 +204,7 @@ var n:int = 1; switch (n) { }"})).unwrap();
     let list = s.execute("script.list", &json!({"text": false})).unwrap();
     assert_eq!((list["frames"][0]["runs"].as_bool(), list["frames"][0]["problems"][0]["line"].as_u64()), (Some(false), Some(2)));
     // Plug-ins may read and write kept scripts, as they may actions.
-    for id in ["script.set", "script.clear", "script.list", "script.set_class", "script.check"] {
+    for id in ["script.set", "script.clear", "script.list", "script.set_class", "script.check", "script.insert_instance_path"] {
         assert!(crate::cmds_plugin::plugin_may_call(id).is_ok(), "{id}");
     }
 }
@@ -434,5 +434,156 @@ fn fields_embed_glyph_outlines_in_the_html_export() {
     let e = crate::embed::embedded_faces(&doc);
     assert!(e.faces.is_empty() && e.summary[0]["state"] == "not installed", "{:?}", e.summary);
     std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A named movie clip or button as `script.insert_instance_path` lists it, outer first.
+struct Listed {
+    name: String,
+    path: String,
+    absolute: String,
+    kind: String,
+    children: usize,
+}
+
+fn listed(v: &Value) -> Vec<Listed> {
+    let mut out = Vec::new();
+    fn walk(v: &Value, out: &mut Vec<Listed>) {
+        let Some(rows) = v.as_array() else { return };
+        for n in rows {
+            out.push(Listed {
+                name: n["name"].as_str().unwrap_or("").to_string(),
+                path: n["relative"].as_str().unwrap_or("").to_string(),
+                absolute: n["absolute"].as_str().unwrap_or("").to_string(),
+                kind: n["kind"].as_str().unwrap_or("").to_string(),
+                children: n["children"].as_array().map(|c| c.len()).unwrap_or(0),
+            });
+            walk(&n["children"], out);
+        }
+    }
+    walk(v, &mut out);
+    out
+}
+
+fn clip(s: &mut Session, name: &str, kind: &str) -> u64 {
+    s.execute("library.new_symbol", &json!({"name": name, "kind": kind, "edit": false})).unwrap()["symbol"].as_u64().unwrap()
+}
+
+fn place_named(s: &mut Session, symbol: u64, name: &str) -> u64 {
+    let el = s.execute("library.place", &json!({"symbol": symbol})).unwrap()["element"].as_u64().unwrap();
+    s.execute("instance.set_name", &json!({"element": el, "name": name})).unwrap();
+    el
+}
+
+#[test]
+fn insert_instance_path_lists_nested_names_in_order_and_leaves_out_what_a_script_cannot_address() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    // n0 contains n1 … contains n5. A graphic with a name, an unnamed clip, and a button that
+    // itself holds a named clip.
+    let mut inner = None;
+    for i in (0..6).rev() {
+        let id = clip(&mut s, &format!("c{i}"), "movie_clip");
+        if let Some(child) = inner {
+            s.execute("symbol.edit", &json!({"symbol": id})).unwrap();
+            place_named(&mut s, child, &format!("n{}", i + 1));
+            s.execute("symbol.exit", &json!({"all": true})).unwrap();
+        }
+        inner = Some(id);
+    }
+    place_named(&mut s, inner.unwrap(), "n0");
+    let graphic = clip(&mut s, "Art", "graphic");
+    let painted = s.execute("library.place", &json!({"symbol": graphic})).unwrap()["element"].as_u64().unwrap();
+    {
+        let tl = s.doc.timeline_mut(s.scene);
+        for layer in &mut tl.layers {
+            let layer = std::sync::Arc::make_mut(layer);
+            for frame in &mut layer.keyframes {
+                let frame = std::sync::Arc::make_mut(frame);
+                for element in &mut frame.elements {
+                    if element.id.0 == painted {
+                        std::sync::Arc::make_mut(element).name = "painted".into();
+                    }
+                }
+            }
+        }
+    }
+    let spare = clip(&mut s, "Spare", "movie_clip");
+    s.execute("library.place", &json!({"symbol": spare})).unwrap();
+    let hidden = clip(&mut s, "Hidden", "movie_clip");
+    let button = clip(&mut s, "Go", "button");
+    s.execute("symbol.edit", &json!({"symbol": button})).unwrap();
+    place_named(&mut s, hidden, "inside_btn");
+    s.execute("symbol.exit", &json!({"all": true})).unwrap();
+    place_named(&mut s, button, "go_btn");
+
+    let before = s.doc.clone();
+    let label = s.undo_label().map(str::to_string);
+    let v = s.execute("script.insert_instance_path", &json!({})).unwrap();
+    assert_eq!(s.doc, before, "listing changes nothing");
+    assert_eq!(s.undo_label().map(str::to_string), label);
+    assert_eq!(v["from_main_known"], true);
+    assert!(v["from_main"].as_array().is_some_and(|a| a.is_empty()), "the main timeline has no chain above it: {}", v["from_main"]);
+
+    let top: Vec<&str> = v["instances"].as_array().unwrap().iter().filter_map(|n| n["name"].as_str()).collect();
+    assert!(top.contains(&"n0") && top.contains(&"go_btn"), "{top:?}");
+    assert!(top.iter().all(|n| *n == "n0" || *n == "go_btn"), "graphics and unnamed instances stay out: {top:?}");
+    let flat = listed(&v["instances"]);
+    let at = |name: &str| flat.iter().position(|n| n.name == name);
+    let (n0, n1) = (at("n0").expect("outer"), at("n1").expect("the clip inside it"));
+    assert!(n0 < n1, "a parent is listed before what it contains");
+    assert!(at("n5").is_none(), "the walk stops short of the deepest name");
+    assert!(flat.iter().all(|n| n.name != "painted" && n.name != "inside_btn" && n.kind != "graphic"));
+    let outer = &flat[n0];
+    let inner = &flat[n1];
+    assert!(outer.absolute.starts_with("root.") && outer.absolute.ends_with(&outer.path));
+    assert!(inner.path.find("n0") < inner.path.find("n1"), "the relative path names the outer instance first: {}", inner.path);
+    assert!(inner.absolute.starts_with("root.") && inner.absolute.ends_with(&inner.path));
+    let btn = flat.iter().find(|n| n.name == "go_btn").expect("the button");
+    assert_eq!(btn.kind, "button");
+    assert_eq!(btn.children, 0, "a button is listed and not opened");
+}
+
+#[test]
+fn insert_instance_path_starts_at_the_main_timeline_only_when_the_way_there_is_named() {
+    let mut s = Session::new(anicraft_doc::Document::default());
+    let outer = clip(&mut s, "Ball", "movie_clip");
+    let inner = clip(&mut s, "Wheel", "movie_clip");
+    s.execute("symbol.edit", &json!({"symbol": outer})).unwrap();
+    place_named(&mut s, inner, "wheel_mc");
+    s.execute("symbol.exit", &json!({"all": true})).unwrap();
+    let placed = place_named(&mut s, outer, "ball_mc");
+
+    // Opened from the named instance: the absolute path includes that name, the relative one does not.
+    s.execute("symbol.edit", &json!({"id": placed})).unwrap();
+    let v = s.execute("script.insert_instance_path", &json!({})).unwrap();
+    assert_eq!(v["from_main_known"], true);
+    assert!(v["from_main"].as_array().is_some_and(|a| a.iter().any(|n| n == "ball_mc")), "{}", v["from_main"]);
+    let here = listed(&v["instances"]);
+    let wheel = here.iter().find(|n| n.name == "wheel_mc").expect("the instance on this timeline");
+    assert!(wheel.path.split('.').all(|part| part != "ball_mc"), "relative to this timeline: {}", wheel.path);
+    assert!(wheel.absolute.starts_with("root."));
+    assert!(wheel.absolute.find("ball_mc") < wheel.absolute.find("wheel_mc"), "{}", wheel.absolute);
+
+    // Opened from the Library, the chain of names is unknown, so the absolute path does not invent one.
+    s.execute("symbol.exit", &json!({"all": true})).unwrap();
+    s.execute("symbol.edit", &json!({"symbol": outer})).unwrap();
+    let v = s.execute("script.insert_instance_path", &json!({})).unwrap();
+    assert!(v["from_main"].is_null() && v["from_main_known"] == false, "{v}");
+    let wheel = listed(&v["instances"]).into_iter().find(|n| n.name == "wheel_mc").expect("still listed");
+    assert!(wheel.absolute.starts_with("root."));
+    assert!(wheel.absolute.split('.').all(|part| part != "ball_mc"), "{}", wheel.absolute);
+
+    // Asking for a symbol's timeline, from the main timeline, is the same: that chain is not this one.
+    s.execute("symbol.exit", &json!({"all": true})).unwrap();
+    let v = s.execute("script.insert_instance_path", &json!({"symbol": outer})).unwrap();
+    assert!(v["from_main"].is_null() && v["from_main_known"] == false);
+    let wheel = listed(&v["instances"]).into_iter().find(|n| n.name == "wheel_mc").expect("the symbol's instances");
+    assert!(wheel.absolute.starts_with("root.") && wheel.absolute.split('.').all(|part| part != "ball_mc"), "{}", wheel.absolute);
+
+    let mut blank = Session::new(anicraft_doc::Document::default());
+    let label = blank.undo_label().map(str::to_string);
+    let v = blank.execute("script.insert_instance_path", &json!({})).unwrap();
+    assert!(v["instances"].as_array().is_some_and(|a| a.is_empty()));
+    assert_eq!(blank.undo_label().map(str::to_string), label);
+    assert!(blank.execute("script.insert_instance_path", &json!({"symbol": "no"})).is_err());
 }
 

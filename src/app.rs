@@ -633,6 +633,10 @@ pub struct App {
     pub actions: crate::actions_panel::State,
     /// The script navigator beside the script editor (#719).
     pub script_nav: crate::script_navigator::View,
+    /// Insert Instance Path, while its window is open (#730).
+    pub(crate) path_picker: Option<crate::instance_path::Picker>,
+    /// The caret to restore in the script editor after that window inserts or closes.
+    pub(crate) path_place: crate::instance_path::Place,
     /// Control › Test Movie: the movie playing in its own window.
     pub test_movie: Option<crate::test_movie::TestMovie>,
     /// Edit Envelope: a keyframe sound's volume per channel, in its own window (ADR 0039).
@@ -975,6 +979,8 @@ impl App {
             explorer: Default::default(),
             actions: crate::actions_panel::State::default(),
             script_nav: Default::default(),
+            path_picker: None,
+            path_place: Default::default(),
             test_movie: None,
             envelope: None,
             ease: None,
@@ -3949,6 +3955,11 @@ impl App {
             crate::find_panel::open(self);
             return;
         }
+        if id == "script.insert_instance_path" {
+            // The Actions panel window (headless, the command lists the instances).
+            crate::instance_path::open(self);
+            return;
+        }
         if id == "publish.settings_get" {
             // File › Publish Settings (Ctrl+Shift+F12): its window (headless, the command
             // returns the settings).
@@ -4455,6 +4466,11 @@ impl App {
         // for itself (press, move to the next control) but the other shortcuts still work. A
         // text field keeps every key.
         let keys = crate::a11y::keyboard(ctx);
+        // Escape closes Insert Instance Path even from the script editor, which would
+        // otherwise keep the key.
+        if self.palette.is_none() {
+            crate::instance_path::consume_escape(self, ctx);
+        }
         if keys == crate::a11y::Keyboard::Text || self.palette.is_some() {
             return;
         }
@@ -5120,6 +5136,7 @@ impl App {
         crate::workspaces_window::show(self, &ctx);
         crate::macros_ui::show(self, &ctx);
         crate::find_panel::show(self, &ctx);
+        crate::instance_path::window(self, &ctx);
         crate::brush_panel::show(self, &ctx);
         crate::publish_panel::show(self, &ctx);
         crate::video_import::window(self, &ctx);

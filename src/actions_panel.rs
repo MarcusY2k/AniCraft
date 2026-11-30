@@ -302,15 +302,33 @@ fn runs_when(src: &SourceScript) -> &'static str {
     }
 }
 
+/// The script text as the editor shows it: a file's CR LF is one line break.
+pub(crate) fn shown_script(src: Option<&SourceScript>) -> String {
+    src.map(|s| if s.text.contains('\r') { s.text.replace("\r\n", "\n") } else { s.text.clone() }).unwrap_or_default()
+}
+
 /// The script's text in the code editor, which takes the room under the status; under it, the
 /// line and column of the caret. Typing edits the document live (`script.set`, one undo step
 /// per burst of typing). A keyframe with no script shows it empty.
 fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&SourceScript>) {
     // The text, with line endings shown as typed (a file's CR LF reads as one break).
-    let shown = src.map(|s| if s.text.contains('\r') { s.text.replace("\r\n", "\n") } else { s.text.clone() }).unwrap_or_default();
+    let shown = shown_script(src);
     let mut edited = shown.clone();
     let editor_id = ui.make_persistent_id("act_script_editor");
     app.script_nav.editor = Some(editor_id);
+    // A path inserted last frame, or the window closing, puts the caret back here before the
+    // editor reads its state.
+    if let Some(caret) = app.path_place.caret.take() {
+        let mut st = egui::text_edit::TextEditState::load(ui.ctx(), editor_id).unwrap_or_default();
+        st.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(caret))));
+        st.store(ui.ctx(), editor_id);
+    }
+    if std::mem::take(&mut app.path_place.focus) {
+        ui.ctx().memory_mut(|m| m.request_focus(editor_id));
+    }
+    if ui.button(crate::i18n::t_cmd("script.insert_instance_path", tr_noop!("Insert Instance Path"))).on_hover_text(tr!("Insert the path of a named instance at the caret")).clicked() {
+        app.invoke("script.insert_instance_path");
+    }
     // Names it takes from other frames of its timeline that aren't there (ADR 0052).
     let links = match src.map(|s| s.compiled()) {
         Some(Ok(c)) if t.runs => {
@@ -422,7 +440,7 @@ pub(crate) struct Choices<'a> {
 impl<'a> Choices<'a> {
     pub(crate) fn new(doc: &'a Document, tl: &'a Timeline, main: bool) -> Self {
         let mut targets = Vec::new();
-        collect_targets(doc, tl, "", 0, &mut targets);
+        collect_targets(doc, tl, &mut targets);
         Choices { doc, tl, main, targets }
     }
 
@@ -467,26 +485,19 @@ fn named<'a>(doc: &'a Document, tl: &Timeline, name: &str) -> Option<&'a Timelin
     })
 }
 
-/// Named movie clip and button instances on `tl` and inside them, as dot paths.
-fn collect_targets(doc: &Document, tl: &Timeline, prefix: &str, depth: usize, out: &mut Vec<(String, SymbolKind)>) {
-    if depth > 3 || out.len() >= 200 {
-        return;
-    }
-    for e in tl.layers.iter().flat_map(|l| l.keyframes.iter()).flat_map(|k| k.elements.iter()) {
-        let ElementKind::Symbol { symbol, .. } = &e.kind else { continue };
-        let Some(sym) = doc.symbol(*symbol) else { continue };
-        if e.name.is_empty() || sym.kind == SymbolKind::Graphic {
-            continue;
-        }
-        let path = if prefix.is_empty() { e.name.clone() } else { format!("{prefix}.{}", e.name) };
-        if out.iter().any(|(p, _)| *p == path) {
-            continue;
-        }
-        out.push((path.clone(), sym.kind));
-        if sym.kind == SymbolKind::MovieClip {
-            collect_targets(doc, &sym.timeline, &path, depth + 1, out);
+/// Named movie clip and button instances on `tl` and inside them, as dot paths. The same list
+/// Insert Instance Path shows, flattened.
+fn collect_targets(doc: &Document, tl: &Timeline, out: &mut Vec<(String, SymbolKind)>) {
+    fn flat(nodes: &[anicraft_engine::NamedInstance], down: &mut Vec<String>, out: &mut Vec<(String, SymbolKind)>) {
+        for n in nodes {
+            down.push(n.name.clone());
+            let names: Vec<&str> = down.iter().map(String::as_str).collect();
+            out.push((anicraft_engine::doc::actions::instance_path(&[], &names, false), n.kind));
+            flat(&n.children, down, out);
+            down.pop();
         }
     }
+    flat(&anicraft_engine::named_instances(doc, tl), &mut Vec::new(), out);
 }
 
 /// One edit of a list.

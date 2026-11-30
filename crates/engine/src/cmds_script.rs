@@ -11,13 +11,15 @@
 //! as one undo step.
 
 use crate::cmds_actions::{Scope, keyframe_in};
+use crate::editing::EditLevel;
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
 use anicraft_doc::actions::as3::Problem;
 use anicraft_doc::actions::{self, CompileResult, FrameScript, Language, SourceScript};
 use anicraft_doc::player::{TimelineRef, link_problems};
-use anicraft_doc::{Document, Linkage, SymbolId, SymbolKind};
+use anicraft_doc::{Document, ElementId, ElementKind, LayerId, Linkage, SymbolId, SymbolKind, Timeline};
 use serde_json::{Value, json};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -29,6 +31,15 @@ pub fn specs() -> Vec<CommandSpec> {
         c("script.list", "List Frame Scripts", "", None, "{text?: bool (default true)} every kept script in every scene and symbol, with its text, whether it runs and its problems, plus the document's script language, symbol linkage classes and the document class", false, list),
         c("script.check", "Check Frame Script", "", None, "{text: the script, language?: actionscript3|actionscript1or2|other (default: the document's script language)} whether it would run (the ActionScript 3.0 subset, ADR 0013), its problems with line and column, what is ignored, the names it takes from other frames of its timeline (`uses`), and what it compiles to (`steps`, `program`); changes nothing", false, check),
         c("script.set_class", "Set Script Class", "", None, "{symbol?: id (default: the document), class: dotted class name (\"\" clears), base?: the class it extends} sets a symbol's linkage class, or the document class; kept as text, not run", true, set_class),
+        c(
+            "script.insert_instance_path",
+            "Insert Instance Path",
+            "",
+            None,
+            "{symbol?: id of a symbol whose timeline to list (default: the timeline being edited)} → a tree of named movie clips and buttons reachable from it. Each node has name; kind; relative (the names from that timeline joined with dots); absolute (from the main timeline starting at root); and children inside a movie clip. from_main is the named chain from the main timeline when every step was a named instance and null when it is not (from_main_known says which). Changes nothing",
+            false,
+            insert_instance_path,
+        ),
     ]
 }
 
@@ -211,4 +222,177 @@ fn set_class(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({"symbol": id.0, "class": class, "base": base}))
         }
     }
+}
+
+/// How far under a script's timeline named instances are listed, and how many. The same bounds
+/// the action target list has always used: the timeline itself is level 0.
+const NAMED_DEPTH: usize = 3;
+const NAMED_CAP: usize = 200;
+
+/// A named movie clip or button, and the named instances inside a movie clip.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NamedInstance {
+    pub name: String,
+    pub kind: SymbolKind,
+    pub children: Vec<NamedInstance>,
+}
+
+/// Named movie clips and buttons on `tl` and inside movie clips, outer first. Graphics, shapes
+/// and instances with no name are left out. A button is listed and not opened. The first of a
+/// repeated name on one timeline wins.
+pub fn named_instances(doc: &Document, tl: &Timeline) -> Vec<NamedInstance> {
+    let mut n = 0;
+    let mut out = Vec::new();
+    walk_named(doc, tl, 0, &mut n, &mut out);
+    out
+}
+
+fn walk_named(doc: &Document, tl: &Timeline, depth: usize, n: &mut usize, out: &mut Vec<NamedInstance>) {
+    if depth > NAMED_DEPTH || *n >= NAMED_CAP {
+        return;
+    }
+    for hit in named_on(doc, tl) {
+        if *n >= NAMED_CAP {
+            return;
+        }
+        *n += 1;
+        let mut children = Vec::new();
+        if hit.kind == SymbolKind::MovieClip
+            && let Some(sym) = doc.symbol(hit.symbol)
+        {
+            walk_named(doc, &sym.timeline, depth + 1, n, &mut children);
+        }
+        out.push(NamedInstance { name: hit.name, kind: hit.kind, children });
+    }
+}
+
+struct Hit {
+    name: String,
+    kind: SymbolKind,
+    symbol: SymbolId,
+}
+
+/// Named movie clips and buttons on `tl`, in document order, the first of each name.
+fn named_on(doc: &Document, tl: &Timeline) -> Vec<Hit> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for e in tl.layers.iter().flat_map(|l| l.keyframes.iter()).flat_map(|k| k.elements.iter()) {
+        let ElementKind::Symbol { symbol, .. } = &e.kind else { continue };
+        let Some(sym) = doc.symbol(*symbol) else { continue };
+        if e.name.is_empty() || sym.kind == SymbolKind::Graphic || !seen.insert(e.name.clone()) {
+            continue;
+        }
+        out.push(Hit { name: e.name.clone(), kind: sym.kind, symbol: *symbol });
+    }
+    out
+}
+
+/// The instance names from the main timeline down to the timeline being edited, when every
+/// symbol on the way was opened from a named instance. `Some([])` on the main timeline. `None`
+/// when a symbol was opened from the Library or through an instance with no name. A group adds
+/// no name.
+pub fn path_from_main(doc: &Document, scene: usize, editing: &[EditLevel]) -> Option<Vec<String>> {
+    let mut names = Vec::new();
+    for (i, level) in editing.iter().enumerate() {
+        let below = timeline_at(doc, scene, &editing[..i])?;
+        match level.symbol() {
+            Some(id) => {
+                let (layer, eid) = level.instance?;
+                names.push(instance_name(below, layer, level.frame, eid)?);
+                doc.symbol(id)?;
+            }
+            None => {
+                group_members(below, level)?;
+            }
+        }
+    }
+    Some(names)
+}
+
+/// The named chain [`path_from_main`] reports for the timeline the session is editing.
+pub fn editing_path(s: &Session) -> Option<Vec<String>> {
+    path_from_main(&s.doc, s.scene, &s.editing)
+}
+
+fn timeline_at<'a>(doc: &'a Document, scene: usize, editing: &[EditLevel]) -> Option<&'a Timeline> {
+    let mut tl = doc.timeline(scene);
+    for level in editing {
+        tl = next_timeline(doc, tl, level)?;
+    }
+    Some(tl)
+}
+
+fn next_timeline<'a>(doc: &'a Document, tl: &'a Timeline, level: &EditLevel) -> Option<&'a Timeline> {
+    match level.symbol() {
+        Some(id) => doc.symbol(id).map(|s| &s.timeline),
+        None => group_members(tl, level),
+    }
+}
+
+fn group_members<'a>(tl: &'a Timeline, level: &EditLevel) -> Option<&'a Timeline> {
+    let (layer, id) = level.instance?;
+    let frame = tl.layer(layer)?.keyframe_at(level.frame)?;
+    match &frame.elements.iter().find(|e| e.id == id)?.kind {
+        ElementKind::Group { members } => Some(members),
+        _ => None,
+    }
+}
+
+fn instance_name(tl: &Timeline, layer: LayerId, frame: u32, id: ElementId) -> Option<String> {
+    let name = tl.layer(layer)?.keyframe_at(frame)?.elements.iter().find(|e| e.id == id)?.name.clone();
+    (!name.is_empty()).then_some(name)
+}
+
+fn insert_instance_path(s: &mut Session, p: &Value) -> Result<Value> {
+    let symbol = opt_u64(p, "symbol")?.map(SymbolId);
+    let (timeline, from_main) = match symbol {
+        Some(id) => {
+            let sym = s.doc.symbol(id).ok_or_else(|| EngineError::State(format!("no symbol with id {}", id.0)))?;
+            (sym.timeline.clone(), None)
+        }
+        None => {
+            let from_main = path_from_main(&s.doc, s.scene, &s.editing);
+            (s.timeline().clone(), from_main)
+        }
+    };
+    Ok(instances_json(&named_instances(&s.doc, &timeline), from_main))
+}
+
+fn instances_json(nodes: &[NamedInstance], from_main: Option<Vec<String>>) -> Value {
+    let known = from_main.is_some();
+    let mut down = Vec::new();
+    let instances = {
+        let prefix = from_main.as_deref().unwrap_or(&[]);
+        nodes.iter().map(|n| node_json(n, prefix, &mut down)).collect::<Vec<_>>()
+    };
+    json!({
+        "from_main": match &from_main {
+            Some(p) => json!(p),
+            None => Value::Null,
+        },
+        "from_main_known": known,
+        "instances": instances,
+    })
+}
+
+fn node_json(node: &NamedInstance, from_main: &[String], down: &mut Vec<String>) -> Value {
+    down.push(node.name.clone());
+    let path = path_text(&[], down, false);
+    let absolute = path_text(from_main, down, true);
+    let children: Vec<Value> = node.children.iter().map(|c| node_json(c, from_main, down)).collect();
+    down.pop();
+    json!({
+        "name": node.name,
+        "kind": crate::cmds_library::kind_key(node.kind),
+        "relative": path,
+        "absolute": absolute,
+        "children": children,
+    })
+}
+
+fn path_text(from_main: &[String], down: &[String], absolute: bool) -> String {
+    let from: Vec<&str> = from_main.iter().map(String::as_str).collect();
+    let names: Vec<&str> = down.iter().map(String::as_str).collect();
+    let prefix: &[&str] = if absolute { &from } else { &[] };
+    actions::instance_path(prefix, &names, absolute)
 }
