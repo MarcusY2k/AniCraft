@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* **Sound playback and scrubbing stay inside the symbol being edited** (#762, reported by T3rragon):
+  playing or scrubbing inside a symbol now plays only that symbol's own timeline (and symbols
+  nested inside it) at its own frame, instead of playing the scene's sounds underneath.
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:

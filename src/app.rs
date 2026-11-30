@@ -687,8 +687,8 @@ pub struct App {
     pub sound: crate::sound::SoundOut,
     /// Playback follows the sound's clock (the movie has sounds and the device plays them).
     audio_clock: bool,
-    /// The scene and frame last heard, so a moved playhead plays a snippet (scrubbing).
-    pub(crate) heard: Option<(usize, u32)>,
+    /// The scene, editing scope and frame last heard, so a moved playhead plays a snippet (scrubbing).
+    pub(crate) heard: Option<(usize, anicraft_engine::editing::SoundScope, u32)>,
     /// The panel Ctrl+F6 last moved focus to (where the next press continues from).
     pub last_panel: Option<crate::a11y::Region>,
     /// The stage's elements as keyboard stops and screen-reader nodes (ADR 0064).
@@ -4261,16 +4261,13 @@ impl App {
         self.start_sound();
     }
 
-    /// The playhead as a movie frame (scenes in order).
-    fn movie_frame(&self) -> u32 {
-        self.s.doc.scene_start(self.s.scene).saturating_add(self.s.frame)
-    }
-
     /// Starts the sound from the playhead, or stops it; the playhead follows the sound's clock
     /// while it plays.
     fn start_sound(&mut self) {
-        self.audio_clock = self.playing && self.shot.is_none() && self.sound.play(&self.s.doc, self.s.state, self.movie_frame());
-        if !self.playing {
+        self.audio_clock = self.playing && self.shot.is_none() && self.sound.play(&self.s, self.s.sound_frame());
+        if self.playing {
+            self.heard = Some((self.s.scene, self.s.sound_scope(), self.s.frame));
+        } else {
             self.sound.stop();
         }
         // Said once: the device could not be opened, so playback is silent.
@@ -4298,11 +4295,16 @@ impl App {
     }
 
     /// Scrubbing (a preference, ADR 0095): a moved playhead plays a short slice of the stream
-    /// sounds there.
+    /// sounds there. Switching timelines (scene or edited symbol) silences any lingering sound
+    /// instead of scrubbing the new timeline.
     fn scrub_sound(&mut self) {
-        let here = (self.s.scene, self.s.frame);
-        if !self.playing && self.shot.is_none() && self.prefs.audio_scrubbing && self.heard.is_some_and(|h| h != here) {
-            self.sound.scrub(&self.s.doc, self.s.state, self.movie_frame());
+        let here = (self.s.scene, self.s.sound_scope(), self.s.frame);
+        if !self.playing && self.shot.is_none() {
+            if self.heard.is_some_and(|h| h.0 != here.0 || h.1 != here.1) {
+                self.sound.stop_timeline();
+            } else if self.prefs.audio_scrubbing && self.heard.is_some_and(|h| h.2 != here.2) {
+                self.sound.scrub(&self.s, self.s.sound_frame());
+            }
         }
         self.heard = Some(here);
     }
@@ -4315,20 +4317,26 @@ impl App {
             }
             return;
         }
+        let scope = self.s.sound_scope();
+        if self.heard.is_some_and(|(sc, sp, _)| sc != self.s.scene || sp != scope) {
+            // Another scene or edited symbol: playback carries on with its own sounds.
+            self.sound.stop();
+            self.start_sound();
+        }
         let n = self.s.frame_count();
         if self.audio_clock {
             // Picture follows sound: the frame is wherever the sound has got to (edits made
             // while playing are heard at once).
-            self.sound.sync(&self.s.doc, self.s.state);
-            if let Some(mf) = self.sound.frame(self.s.doc.stage.fps) {
-                let local = mf.saturating_sub(self.s.doc.scene_start(self.s.scene));
+            self.sound.sync(&self.s);
+            if let Some(pf) = self.sound.frame(self.s.doc.stage.fps) {
+                let local = pf.saturating_sub(self.s.sound_origin());
                 if local >= n {
                     // Event sounds play to their end (ADR 0095): round a loop they carry on
                     // under the new pass; at the end they play out after the playhead stops.
                     if self.looping {
                         self.s.set_frame(0);
-                        let mf = self.movie_frame();
-                        self.sound.wrap(&self.s.doc, self.s.state, mf);
+                        let pf = self.s.sound_frame();
+                        self.sound.wrap(&self.s, pf);
                     } else {
                         self.s.set_frame(n.saturating_sub(1));
                         self.playing = false;
@@ -4338,7 +4346,7 @@ impl App {
                 } else if local != self.s.frame {
                     self.s.set_frame(local);
                 }
-                self.heard = Some((self.s.scene, self.s.frame));
+                self.heard = Some((self.s.scene, scope, self.s.frame));
                 ctx.request_repaint();
                 return;
             }
@@ -4367,7 +4375,7 @@ impl App {
                 self.s.set_frame(self.s.frame + 1);
             }
         }
-        self.heard = Some((self.s.scene, self.s.frame));
+        self.heard = Some((self.s.scene, scope, self.s.frame));
         ctx.request_repaint();
     }
 
