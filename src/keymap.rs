@@ -201,6 +201,7 @@ fn key_name(k: Key) -> &'static str {
         Key::CloseBracket => "]",
         Key::Semicolon => ";",
         Key::Quote => "'",
+        Key::Slash => "/",
         other => other.name(),
     }
 }

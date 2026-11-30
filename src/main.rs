@@ -31,6 +31,7 @@ mod brush_panel;
 mod brushtool;
 #[cfg(not(target_arch = "wasm32"))]
 mod build_flavor;
+mod code_aids;
 mod code_editor;
 mod colour;
 mod colour_panel;

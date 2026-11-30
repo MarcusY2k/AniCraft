@@ -12,6 +12,7 @@
 
 use crate::cmds_actions::{Scope, keyframe_in};
 use crate::params::*;
+use crate::script_aids::{self, Edit};
 use crate::{CommandSpec, EngineError, Result, Session};
 use anicraft_doc::actions::as3::Problem;
 use anicraft_doc::actions::{self, CompileResult, FrameScript, Language, SourceScript};
@@ -29,6 +30,42 @@ pub fn specs() -> Vec<CommandSpec> {
         c("script.list", "List Frame Scripts", "", None, "{text?: bool (default true)} every kept script in every scene and symbol, with its text, whether it runs and its problems, plus the document's script language, symbol linkage classes and the document class", false, list),
         c("script.check", "Check Frame Script", "", None, "{text: the script, language?: actionscript3|actionscript1or2|other (default: the document's script language)} whether it would run (the ActionScript 3.0 subset, ADR 0013), its problems with line and column, what is ignored, the names it takes from other frames of its timeline (`uses`), and what it compiles to (`steps`, `program`); changes nothing", false, check),
         c("script.set_class", "Set Script Class", "", None, "{symbol?: id (default: the document), class: dotted class name (\"\" clears), base?: the class it extends} sets a symbol's linkage class, or the document class; kept as text, not run", true, set_class),
+        c(
+            "script.indent",
+            "Indent Lines",
+            "Edit",
+            Some("Ctrl+]"),
+            "{from?: character index, to?: character index, symbol?, layer?, frame?} indents each whole line the selection covers. from and to are character indices (not bytes); omitted, the whole script. A selection that ends on the first character of a line does not include that line. Returns anchor and primary, the selection afterwards",
+            true,
+            indent_lines,
+        ),
+        c(
+            "script.outdent",
+            "Outdent Lines",
+            "Edit",
+            Some("Ctrl+["),
+            "{from?: character index, to?: character index, symbol?, layer?, frame?} removes one indent level from each whole line the selection covers (a run of spaces, or one tab). Same selection rules as script.indent. Returns anchor and primary",
+            true,
+            outdent_lines,
+        ),
+        c(
+            "script.toggle_comment",
+            "Toggle Comment",
+            "Edit",
+            Some("Ctrl+/"),
+            "{from?: character index, to?: character index, symbol?, layer?, frame?} puts // at the start of each non-blank line in the selection, or removes it when every such line already starts with //. A blank line is left unchanged. Returns anchor and primary",
+            true,
+            toggle_comment,
+        ),
+        c(
+            "script.duplicate_line",
+            "Duplicate Line",
+            "Edit",
+            Some("Ctrl+Alt+D"),
+            "{from?: character index, to?: character index (the caret; from when to is omitted; 0 when both are), symbol?, layer?, frame?} copies the caret's line below it and moves the caret onto the copy, in the same column. Returns anchor and primary",
+            true,
+            duplicate_line,
+        ),
     ]
 }
 
@@ -211,4 +248,74 @@ fn set_class(s: &mut Session, p: &Value) -> Result<Value> {
             Ok(json!({"symbol": id.0, "class": class, "base": base}))
         }
     }
+}
+
+/// The script as the editor shows it (a CR LF pair is one break), or an error when the
+/// keyframe runs an action list or a plug-in entry instead of code.
+fn editor_text(s: &mut Session, p: &Value) -> Result<String> {
+    let (_, k) = keyframe_in(s, p, Scope::Keeps)?;
+    let raw = match &k.script {
+        Some(FrameScript::Actions(_)) => return Err(EngineError::State("this keyframe runs an action list, not code".into())),
+        Some(FrameScript::Plugin(_)) => return Err(EngineError::State("this keyframe runs a plug-in entry, not code".into())),
+        Some(FrameScript::Source(src)) => src.text.clone(),
+        None => String::new(),
+    };
+    Ok(if raw.contains('\r') { raw.replace("\r\n", "\n") } else { raw })
+}
+
+fn char_at(p: &Value, key: &str, default: usize, len: usize) -> Result<usize> {
+    match opt_u64(p, key)? {
+        None => Ok(default.min(len)),
+        Some(n) => Ok(usize::try_from(n).map_or(len, |n| n.min(len))),
+    }
+}
+
+/// `to` when the caller sent a caret, otherwise `from`, otherwise the start.
+fn caret_at(p: &Value, len: usize) -> Result<usize> {
+    if p.get("to").is_some_and(|v| !v.is_null()) { char_at(p, "to", 0, len) } else { char_at(p, "from", 0, len) }
+}
+
+fn write_edit(s: &mut Session, p: &Value, text: &str, edit: Edit) -> Result<Value> {
+    let mut out = if edit.text == text {
+        json!({})
+    } else {
+        // Indexing a non-object panics; hostile params are an error instead.
+        let Some(mut q) = p.as_object().cloned() else {
+            return Err(EngineError::Param("params must be an object".into()));
+        };
+        q.insert("text".into(), json!(edit.text));
+        set(s, &Value::Object(q))?
+    };
+    if let Some(o) = out.as_object_mut() {
+        o.insert("anchor".into(), json!(edit.anchor));
+        o.insert("primary".into(), json!(edit.primary));
+    }
+    Ok(out)
+}
+
+fn indent_lines(s: &mut Session, p: &Value) -> Result<Value> {
+    let text = editor_text(s, p)?;
+    let len = text.chars().count();
+    let edit = script_aids::indent_lines(&text, char_at(p, "from", 0, len)?, char_at(p, "to", len, len)?);
+    write_edit(s, p, &text, edit)
+}
+
+fn outdent_lines(s: &mut Session, p: &Value) -> Result<Value> {
+    let text = editor_text(s, p)?;
+    let len = text.chars().count();
+    let edit = script_aids::outdent_lines(&text, char_at(p, "from", 0, len)?, char_at(p, "to", len, len)?);
+    write_edit(s, p, &text, edit)
+}
+
+fn toggle_comment(s: &mut Session, p: &Value) -> Result<Value> {
+    let text = editor_text(s, p)?;
+    let len = text.chars().count();
+    let edit = script_aids::toggle_comment(&text, char_at(p, "from", 0, len)?, char_at(p, "to", len, len)?);
+    write_edit(s, p, &text, edit)
+}
+
+fn duplicate_line(s: &mut Session, p: &Value) -> Result<Value> {
+    let text = editor_text(s, p)?;
+    let edit = script_aids::duplicate_line(&text, caret_at(p, text.chars().count())?);
+    write_edit(s, p, &text, edit)
 }

@@ -192,6 +192,82 @@ fn hash(text: &str) -> u64 {
     h
 }
 
+/// The editor's selection as `(anchor, primary)` character indices.
+pub(crate) fn cursor_range(ctx: &egui::Context, id: egui::Id) -> Option<(usize, usize)> {
+    let st = egui::text_edit::TextEditState::load(ctx, id)?;
+    let range = st.cursor.char_range()?;
+    Some((range.secondary.index.into(), range.primary.index.into()))
+}
+
+/// Puts the caret or selection back. `anchor` is the end that stays, `primary` the one that moves.
+pub(crate) fn set_cursor(ctx: &egui::Context, id: egui::Id, anchor: usize, primary: usize) {
+    let mut st = egui::text_edit::TextEditState::load(ctx, id).unwrap_or_default();
+    st.cursor.set_char_range(Some(egui::text::CCursorRange {
+        primary: egui::text::CCursor::new(primary),
+        secondary: egui::text::CCursor::new(anchor),
+        h_pos: None,
+    }));
+    st.store(ctx, id);
+}
+
+fn bare(modifiers: egui::Modifiers) -> bool {
+    !modifiers.command && !modifiers.ctrl && !modifiers.alt
+}
+
+/// The next key this focused editor wants to handle, without taking it out of the queue.
+pub(crate) fn peek_press(ui: &egui::Ui, id: egui::Id) -> Option<crate::code_aids::Press> {
+    if ui.memory(|m| m.focused()) != Some(id) {
+        return None;
+    }
+    ui.input(|input| {
+        for event in &input.events {
+            if let egui::Event::Key { key, pressed: true, modifiers, .. } = event
+                && bare(*modifiers)
+            {
+                match key {
+                    egui::Key::Tab => return Some(crate::code_aids::Press::Tab { shift: modifiers.shift }),
+                    egui::Key::Enter => return Some(crate::code_aids::Press::Return),
+                    _ => {}
+                }
+            }
+        }
+        for event in &input.events {
+            if let egui::Event::Text(text) = event {
+                let mut chars = text.chars();
+                if let (Some(ch), None) = (chars.next(), chars.next())
+                    && ch != '\n'
+                    && ch != '\r'
+                {
+                    return Some(crate::code_aids::Press::Char(ch));
+                }
+            }
+        }
+        None
+    })
+}
+
+/// Removes the key [`peek_press`] reported, so the text field does not apply it as well.
+pub(crate) fn consume_press(ui: &egui::Ui, press: crate::code_aids::Press) {
+    ui.input_mut(|input| {
+        let mut taken = false;
+        input.events.retain(|event| {
+            if taken {
+                return true;
+            }
+            let hit = match (press, event) {
+                (crate::code_aids::Press::Tab { shift }, egui::Event::Key { key: egui::Key::Tab, pressed: true, modifiers, .. }) => {
+                    bare(*modifiers) && modifiers.shift == shift
+                }
+                (crate::code_aids::Press::Return, egui::Event::Key { key: egui::Key::Enter, pressed: true, modifiers, .. }) => bare(*modifiers),
+                (crate::code_aids::Press::Char(ch), egui::Event::Text(text)) => text.chars().eq(std::iter::once(ch)),
+                _ => false,
+            };
+            taken = hit;
+            !hit
+        });
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::{covers, layout_job};

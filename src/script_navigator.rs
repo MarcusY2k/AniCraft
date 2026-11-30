@@ -98,6 +98,11 @@ pub struct View {
     hop: bool,
     /// The editor's id as the panel last drew it: where Enter and Alt+F9 move focus.
     pub editor: Option<Id>,
+    /// The selection the editor last drew, `(anchor, primary)` in characters. Shortcuts and
+    /// the Edit menu run before the editor is drawn, so they use this.
+    pub caret: Option<(usize, usize)>,
+    /// A selection a command asked for, applied the next time the editor is drawn.
+    pub pending_caret: Option<(usize, usize)>,
 }
 
 /// What a keyframe holds that is worth a row: script text a person wrote, a list with an action
