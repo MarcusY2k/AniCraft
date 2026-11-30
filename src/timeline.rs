@@ -1811,7 +1811,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     painter.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, T.border));
     // Auto Keyframe toggle at the bar's left end, Frame zoom and Frame View at its right end;
     // the scroll track takes the rest.
-    let auto_key_w = if bar.width() >= ZOOM_W + TARGET + 12.0 { TARGET + 12.0 } else { 0.0 };
+    let auto_key_w = if bar.width() >= ZOOM_W + TARGET + 12.0 + 20.0 + TARGET { TARGET + 12.0 } else { 0.0 };
     let auto_key_area = Rect::from_min_max(bar.left_top(), pos2(bar.left() + auto_key_w, bar.bottom()));
     let zoom_area = Rect::from_min_max(pos2((bar.right() - ZOOM_W).max(auto_key_area.right()), bar.top()), bar.right_bottom());
     let bar = Rect::from_min_max(pos2(auto_key_area.right(), bar.top()), pos2(zoom_area.left(), bar.bottom()));

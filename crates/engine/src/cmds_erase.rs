@@ -300,14 +300,16 @@ fn faucet(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"deleted": id.0, "kind": if line { "line" } else { "fill" }}))
 }
 
-/// The layers `draw.erase_all` clears: visible, unlocked layers that hold artwork (not folders,
+/// The layers `draw.erase_all` clears: visible, unlocked layers (a hidden or locked folder hides
+/// or locks its children too) that hold artwork (not folders,
 /// not the camera), with the number of elements at the playhead on each.
 pub(crate) fn erasable_layers(s: &Session) -> Vec<(anicraft_doc::LayerId, usize)> {
     let tl = s.timeline();
     tl.layers
         .iter()
-        .filter(|l| l.visible && !l.locked && !tl.locked_by_folder(l.id) && !matches!(l.kind, LayerKind::Folder | LayerKind::Camera))
-        .filter_map(|l| l.keyframe_at(s.frame).map(|k| (l.id, k.elements.len())))
+        .enumerate()
+        .filter(|(i, l)| l.visible && !tl.hidden_by_folder(*i) && !l.locked && !tl.locked_by_folder(l.id) && !matches!(l.kind, LayerKind::Folder | LayerKind::Camera))
+        .filter_map(|(_, l)| l.keyframe_at(s.frame).map(|k| (l.id, k.elements.len())))
         .filter(|(_, n)| *n > 0)
         .collect()
 }
