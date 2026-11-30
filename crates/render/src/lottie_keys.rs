@@ -339,6 +339,15 @@ pub(crate) fn fit(s: &Series<'_>, eases: &Eases) -> (Vec<Key>, bool) {
         while hold_end + 1 < n && s.values.get(hold_end + 1).is_some_and(|v| s.close(va, v)) {
             hold_end += 1;
         }
+        // Where the value stops matching `va` to full precision: a slow-starting ease
+        // (QuadIn, CubicIn, BackIn) after a hold can still lie within `tol` on its first
+        // frame, so jumping straight to `hold_end` would skip the ease's start frame.
+        let mut exact_hold = a;
+        while exact_hold < hold_end
+            && s.values.get(exact_hold + 1).is_some_and(|v| va.len() == v.len() && va.iter().zip(v).all(|(g, w)| (g - w).abs() <= 1e-9 * (1.0 + w.abs())))
+        {
+            exact_hold += 1;
+        }
         let mut best: Option<(usize, Vec<Key>)> = None;
         if !curves.is_empty() {
             let far = (a + MAX_SPAN).min(n - 1);
@@ -362,7 +371,10 @@ pub(crate) fn fit(s: &Series<'_>, eases: &Eases) -> (Vec<Key>, bool) {
             }
             None => {
                 keys.push(Key { t: f64::from(s.first) + a as f64, s: rounded(a), out: Out::Hold });
-                if hold_end > a {
+                if exact_hold > a && exact_hold < hold_end {
+                    steps_in_row = 0;
+                    a = exact_hold;
+                } else if hold_end > a {
                     steps_in_row = 0;
                     a = hold_end;
                 } else {
@@ -509,6 +521,20 @@ mod tests {
         }).collect();
         let (keys, _) = fit(&Series { first: 0, values: &v, tol: 2e-3 }, &eases(&[e]));
         assert_eq!(keys.len(), 2);
+    }
+
+    #[test]
+    fn hold_before_slow_starting_ease_keeps_bezier_keys() {
+        // Hold 10 frames at 140, then ease slowly with QuadIn / CubicIn so the first moving frame
+        // still lies within `tol` of the held value.
+        for (e, delta, frames) in [(Easing::QuadIn, 4.0, 49), (Easing::CubicIn, 50.0, 30)] {
+            let mut v = vec![vec![140.0]; 10];
+            v.extend(series(&e, 140.0, 140.0 + delta, frames, 0));
+            let (keys, stepped) = fit(&Series { first: 0, values: &v, tol: 2e-3 }, &eases(std::slice::from_ref(&e)));
+            assert!(!stepped, "{e:?}: {keys:?}");
+            assert!(keys.len() <= 4, "{e:?}: expected <= 4 keys, got {}: {keys:?}", keys.len());
+            check(&keys, &v, 2e-3);
+        }
     }
 
     #[test]
