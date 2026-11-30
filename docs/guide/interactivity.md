@@ -183,6 +183,24 @@ Above the code, the panel says either **Runs in Test Movie and the HTML canvas e
 **Doesn't run** with each problem, its line and its column. Click a problem to put the cursor
 there; lines with problems are marked by their numbers.
 
+### Finding text in every script
+
+**Edit › Find in Scripts** opens a window that searches the text of every frame script in the
+document: each scene, then each symbol in the Library, whether or not the symbol is on a stage.
+Action lists and plug-in entries are not included. Type what to find and choose **Find All**.
+**Match case** and **Whole word** narrow the list. Each result names the scene or symbol, the
+layer, the frame and the line. Choose a result to open that scene or symbol, move to the
+keyframe and show the script in the Actions panel.
+
+**Replace** is the text that takes the place of each match, and it is inserted as written.
+**Replace All** changes every match in one step. The status bar says how many changed, and one
+undo puts them all back. A script that would grow past the size limit is left as it is. Leave
+**Replace** empty to delete the matches; a script that becomes blank is removed.
+
+This window does not take regular expressions, remember earlier searches, stop a long search,
+or step through matches one at a time. For text outside scripts, and for those, use
+**Edit › Find and Replace**.
+
 ### What runs
 
 * **Timeline control**: `stop()`, `play()`, `gotoAndPlay` and `gotoAndStop` by frame or label

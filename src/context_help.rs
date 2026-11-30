@@ -65,6 +65,7 @@ pub enum Dialog {
     PublishSettings,
     PublishProgress,
     FindReplace,
+    ScriptFind,
     BrushLibrary,
     ConvertSymbol,
     NewSymbol,
@@ -92,7 +93,7 @@ pub enum Dialog {
 }
 
 impl Dialog {
-    pub const ALL: [Dialog; 32] = [
+    pub const ALL: [Dialog; 33] = [
         Dialog::Preferences,
         Dialog::Shortcuts,
         Dialog::Licenses,
@@ -101,6 +102,7 @@ impl Dialog {
         Dialog::PublishSettings,
         Dialog::PublishProgress,
         Dialog::FindReplace,
+        Dialog::ScriptFind,
         Dialog::BrushLibrary,
         Dialog::ConvertSymbol,
         Dialog::NewSymbol,
@@ -138,6 +140,7 @@ impl Dialog {
             Dialog::PublishSettings => "publish_settings",
             Dialog::PublishProgress => "publish_progress",
             Dialog::FindReplace => "find_replace",
+            Dialog::ScriptFind => "script_find",
             Dialog::BrushLibrary => "brush_library",
             Dialog::ConvertSymbol => "convert_symbol",
             Dialog::NewSymbol => "new_symbol",
@@ -171,6 +174,7 @@ impl Dialog {
             Dialog::PublishSettings => "exporting-and-publish.md#publish-settings",
             Dialog::PublishProgress => "exporting-and-publish.md#publish",
             Dialog::FindReplace => "workspace.md#find-and-replace",
+            Dialog::ScriptFind => "interactivity.md#finding-text-in-every-script",
             Dialog::BrushLibrary => "drawing.md#the-brush",
             Dialog::ConvertSymbol | Dialog::NewSymbol => "symbols-and-library.md#making-a-symbol",
             Dialog::ShapeEdges => "drawing.md#lines-to-fills-expanding-and-softening-fills",

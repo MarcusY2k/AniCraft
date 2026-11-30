@@ -620,6 +620,8 @@ pub struct App {
     pub output_log: Vec<(u64, String)>,
     /// Edit › Find and Replace (Ctrl+F) and its results (ADR 0058).
     pub find: crate::find_panel::FindState,
+    /// Edit › Find in Scripts: every kept frame script in the document (#729).
+    pub script_find: crate::script_find::State,
     /// File › Publish Settings and the publish running or last run (ADR 0060).
     pub publish: crate::publish_panel::PublishState,
     /// File › Import › Import Video while its window is open (ADR 0116).
@@ -968,6 +970,7 @@ impl App {
             show_plugins: false,
             output_log: Vec::new(),
             find: Default::default(),
+            script_find: Default::default(),
             publish: Default::default(),
             video_import: None,
             video: Default::default(),
@@ -3882,6 +3885,15 @@ impl App {
                 let n = v["removed"].as_u64().unwrap_or(1);
                 self.status_ok(if n == 1 { tr!("Removed frame — {undo} to undo", undo = self.undo_key()).to_string() } else { trn!("Removed {n} frame — {undo} to undo", "Removed {n} frames — {undo} to undo", n, undo = self.undo_key()) });
             }
+            "script.replace_all" => {
+                let n = v["replaced"].as_u64().unwrap_or(0);
+                let skipped = v["skipped"].as_u64().unwrap_or(0);
+                self.status_ok(if skipped > 0 {
+                    trn!("Replaced {n} match in scripts. Some scripts could not be changed. {undo} to undo.", "Replaced {n} matches in scripts. Some scripts could not be changed. {undo} to undo.", n, undo = self.undo_key())
+                } else {
+                    trn!("Replaced {n} match in scripts. {undo} to undo.", "Replaced {n} matches in scripts. {undo} to undo.", n, undo = self.undo_key())
+                });
+            }
             _ => {}
         }
     }
@@ -3947,6 +3959,11 @@ impl App {
         if id == "find.search" {
             // Edit › Find and Replace (Ctrl+F): its window (headless, the command searches).
             crate::find_panel::open(self);
+            return;
+        }
+        if id == "script.find" {
+            // Edit › Find in Scripts: its window (headless, the command searches).
+            crate::script_find::open(self);
             return;
         }
         if id == "publish.settings_get" {
@@ -5120,6 +5137,7 @@ impl App {
         crate::workspaces_window::show(self, &ctx);
         crate::macros_ui::show(self, &ctx);
         crate::find_panel::show(self, &ctx);
+        crate::script_find::show(self, &ctx);
         crate::brush_panel::show(self, &ctx);
         crate::publish_panel::show(self, &ctx);
         crate::video_import::window(self, &ctx);
