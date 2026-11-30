@@ -61,6 +61,8 @@ mod gpu_stage;
 mod gpu_watch;
 mod gradient_tool;
 mod icons;
+mod frame_actions;
+mod instance_events;
 mod keymap;
 #[cfg(not(target_arch = "wasm32"))]
 mod launch_profile;
@@ -766,6 +768,8 @@ mod video_import_tests;
 mod parenting_ui_tests;
 #[cfg(test)]
 mod script_navigator_tests;
+#[cfg(test)]
+mod actions_panel_tests;
 #[cfg(test)]
 mod tilt_ui_tests;
 #[cfg(test)]

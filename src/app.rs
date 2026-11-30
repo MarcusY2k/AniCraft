@@ -2204,18 +2204,19 @@ impl App {
                 self.open_panel(Some("testmovie"));
             }
             Some(which @ ("actions" | "testmovie")) => {
-                // The interactive sample: its Play button selected with the Actions panel on
-                // its events, or playing in Test Movie with the pointer over the button.
+                // The interactive sample: its Play button selected, its events in Properties
+                // (with the Actions panel open on the keyframe), or playing in Test Movie with
+                // the pointer over the button.
                 self.perform("file.new_sample", json!({"which": "interactive"}));
                 self.run("layer.select", json!({"index": 1}));
                 if which == "actions" {
                     if let Some(id) = self.s.visible_elements().iter().find(|e| e.name == "play_btn").map(|e| e.id.0) {
                         self.run("element.select", json!({"ids": [id]}));
                     }
-                    crate::actions_panel::open(self, crate::actions_panel::Tab::Instance);
+                    crate::actions_panel::open(self);
                 } else {
                     self.run("layer.select", json!({"index": 0}));
-                    crate::actions_panel::open(self, crate::actions_panel::Tab::Frame);
+                    crate::actions_panel::open(self);
                     crate::test_movie::open(self);
                     crate::test_movie::demo_pointer(self);
                 }
@@ -2267,7 +2268,7 @@ impl App {
                 if let Some(button) = self.s.doc.library.iter().find(|s| s.kind == anicraft_engine::doc::SymbolKind::Button).map(|s| s.id.0) {
                     self.run("script.set_class", json!({"symbol": button, "class": "com.example.PlayButton", "base": "flash.display.SimpleButton"}));
                 }
-                crate::actions_panel::open(self, crate::actions_panel::Tab::Frame);
+                crate::actions_panel::open(self);
                 if which == "testscript" {
                     crate::test_movie::open(self);
                     crate::test_movie::demo_pointer(self);
