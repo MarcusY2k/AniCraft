@@ -61,6 +61,7 @@ mod gpu_stage;
 mod gpu_watch;
 mod gradient_tool;
 mod icons;
+mod frame_actions;
 mod instance_events;
 mod keymap;
 #[cfg(not(target_arch = "wasm32"))]

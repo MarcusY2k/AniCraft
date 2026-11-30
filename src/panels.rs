@@ -882,6 +882,7 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
         // Mixed title: prose label, data value.
         let detail = format!("{} · {}", frame + 1, layer.name);
         section(ui, "prop_frame", Section::Rule, tr!("Frame"), Some(&detail), |ui| frame_props(app, ui, &layer, frame));
+        crate::frame_actions::section(app, ui);
     }
 }
 

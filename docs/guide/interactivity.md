@@ -52,11 +52,12 @@ What a button or movie clip does on events is in **Properties**, not in this pan
    called "Actions". Scripts, action lists and plug-in entries on any keyframe of the document
    are in the tree; to edit frames of a movie clip, enter it (double-click it, or choose its
    row in the tree).
-2. Press **Without code** in the toolbar and choose **Action list**. The list editor takes the
-   place of the code. (**Plug-in entry** is offered too when a frame-script plug-in is
-   installed; see [Plug-ins](plugins.md).)
-3. Press **Add action**. Press **Use code** to go back to a script: the list is removed. Both
-   switches are one undo step.
+2. In **Properties › Frame actions**, set **Runs** to **Action list**. The list editor opens
+   there; the Actions panel shows what the keyframe runs, read-only, where the code would be.
+   (**Plug-in entry** is offered too when a frame-script plug-in is installed; see
+   [Plug-ins](plugins.md).)
+3. Press **Add action**. Set **Runs** back to **Code** to write a script instead: the list is
+   removed. Both switches are one undo step.
 4. Pick the action and fill in its settings. Targets, frames, labels and scenes come from menus
    built from your document, so you rarely type anything.
 

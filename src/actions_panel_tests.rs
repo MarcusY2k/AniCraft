@@ -1,7 +1,8 @@
-//! The Actions panel as a person meets it (#748): the tree and the code and nothing else, the
-//! no-code choices on a keyframe, and the events of an instance, which are in Properties.
+//! The Actions panel as a person meets it (#748): the tree and the code and nothing else; the
+//! no-code choices on a keyframe and the events of an instance, which are in Properties.
 
-use crate::actions_panel::{Holds, without_code};
+use crate::actions_panel::Holds;
+use crate::frame_actions::runs_choices;
 use crate::script_navigator::{Row, rows};
 use crate::script_navigator_tests::{Ui, movie, open_panel, script};
 use anicraft_engine::Session;
@@ -62,7 +63,20 @@ fn the_panel_is_the_tree_and_the_code_with_no_tabs_pickers_or_language_row() {
     assert!(texts.iter().any(|t| t.starts_with("Scene 1 › ") && t.ends_with(":1")), "the location names the scene (the movie has two), layer and frame: {texts:?}");
     assert!(ui.editor().is_some(), "the code is shown");
     assert!(ui.has("Line 1 of 1, Col 1"), "{texts:?}");
-    assert!(ui.has("Without code"), "the toolbar offers the no-code choices");
+    assert!(!ui.has("Without code") && !ui.has("Use code") && !ui.has("Add action"), "no no-code toolbar or list editor: {texts:?}");
+    assert!(ui.has("Runs"), "the no-code choices are in Properties › Frame actions: {texts:?}");
+}
+
+/// Opens Properties' Runs picker and picks `choice`.
+fn runs(ui: &mut Ui, choice: &str) {
+    open_runs(ui);
+    ui.click(choice);
+}
+
+/// Opens the Runs picker (the combo box, not its row label, which has the same name).
+fn open_runs(ui: &mut Ui) {
+    let id = ui.nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::ComboBox && n.label() == Some("Runs")).map(|(id, _)| *id).unwrap_or_else(|| panic!("no Runs picker: {:?}", ui.texts()));
+    ui.act(id, Action::Click);
 }
 
 #[test]
@@ -76,7 +90,7 @@ fn the_location_names_the_symbol_inside_one_and_leaves_out_the_only_scene() {
     one.settle();
     let layer = one.app.s.timeline().layers[0].name.clone();
     assert!(one.texts().iter().any(|t| t.starts_with(&format!("{layer}:"))), "{:?}", one.texts());
-    assert!(!one.texts().iter().any(|t| t.contains(" › ")), "no scene name when the movie has one scene: {:?}", one.texts());
+    assert!(!one.texts().iter().any(|t| t.contains(" › ") && t.contains(&format!("{layer}:"))), "no scene name when the movie has one scene: {:?}", one.texts());
 }
 
 #[test]
@@ -109,29 +123,29 @@ fn typing_on_a_keyframe_with_nothing_creates_a_script() {
 }
 
 #[test]
-fn a_keyframe_switches_to_an_action_list_and_back_one_undo_step_each() {
+fn a_keyframe_switches_to_an_action_list_in_properties_and_back_one_undo_step_each() {
     let (mut ui, top) = on_a_script();
     assert!(matches!(ui.held(top, 0), Some(FrameScript::Source(_))));
-    // Without code › Action list: the script goes (one undo step) and the list editor takes its place.
-    ui.click("Without code");
-    ui.click("Action list");
+    // Runs › Action list: the script goes (one undo step), the list editor is in Properties and
+    // the panel says what the keyframe runs, read-only.
+    runs(&mut ui, "Action list");
     assert!(ui.held(top, 0).is_none(), "the script is gone: {:?}", ui.held(top, 0));
-    assert!(ui.has("Add action") && ui.editor().is_none(), "the list editor is where the code was: {:?}", ui.texts());
-    assert!(ui.has("Use code"), "with a way back");
+    assert!(ui.has("Add action") && ui.editor().is_none(), "the list editor, and no code: {:?}", ui.texts());
+    assert!(ui.has("This keyframe runs an action list, not code."), "{:?}", ui.texts());
     ui.app.run("edit.undo", json!({}));
     ui.settle();
     assert!(matches!(ui.held(top, 0), Some(FrameScript::Source(s)) if s.text == "stop();"), "one undo brings the script back");
     assert!(ui.editor().is_some() && !ui.has("Add action"));
-    // Again, and an action added: the keyframe holds a list, and the tree says so.
-    ui.click("Without code");
-    ui.click("Action list");
+    // Again, and an action added: the keyframe holds a list, the tree and the panel say so.
+    runs(&mut ui, "Action list");
     ui.click("Add action");
     let first = anicraft_engine::doc::actions::KINDS[0].1;
     ui.click(first);
     assert!(matches!(ui.held(top, 0), Some(FrameScript::Actions(a)) if a.len() == 1), "{:?}", ui.held(top, 0));
     assert!(ui.items().iter().any(|(_, l, _)| l.ends_with("· action list")), "the tree lists the keyframe: {:?}", ui.items().iter().map(|r| r.1.clone()).collect::<Vec<_>>());
-    // Use code: the list goes, the code editor is back, empty.
-    ui.click("Use code");
+    assert!(ui.texts().iter().any(|t| t.starts_with("1. ")), "the panel lists what it does: {:?}", ui.texts());
+    // Runs › Code: the list goes, the code editor is back, empty.
+    runs(&mut ui, "Code");
     assert!(ui.held(top, 0).is_none());
     assert_eq!(ui.editor().as_deref().map(str::is_empty), Some(true), "{:?}", ui.texts());
     ui.app.run("edit.undo", json!({}));
@@ -142,13 +156,13 @@ fn a_keyframe_switches_to_an_action_list_and_back_one_undo_step_each() {
 
 #[test]
 fn a_plug_in_entry_is_offered_only_when_a_frame_script_plug_in_is_installed() {
-    let none = without_code(false);
-    assert_eq!(none.iter().map(|c| c.0).collect::<Vec<_>>(), [Holds::Actions], "no plug-in installed: only the action list");
-    let some = without_code(true);
-    assert!(some.iter().any(|c| c.0 == Holds::Plugin) && some.iter().any(|c| c.0 == Holds::Actions));
-    // In the panel: nothing is installed in a new session, so the menu has the list alone.
+    let none = runs_choices(false, Holds::Script);
+    assert!(!none.iter().any(|c| c.0 == Holds::Plugin), "no plug-in installed: code and the action list");
+    assert!(runs_choices(true, Holds::Script).iter().any(|c| c.0 == Holds::Plugin));
+    assert!(runs_choices(false, Holds::Plugin).iter().any(|c| c.0 == Holds::Plugin), "one the keyframe holds stays listed");
+    // In Properties: nothing is installed in a new session, so the picker has no plug-in entry.
     let (mut ui, _) = on_a_script();
-    ui.click("Without code");
+    open_runs(&mut ui);
     assert!(ui.has("Action list"), "{:?}", ui.texts());
     assert!(!ui.has("Plug-in entry"), "no greyed or failing plug-in choice: {:?}", ui.texts());
 }
@@ -161,7 +175,8 @@ fn a_plug_in_entry_that_is_not_installed_is_listed_and_can_go_back_to_code() {
     assert!(matches!(ui.held(top, 0), Some(FrameScript::Plugin(_))));
     assert!(ui.items().iter().any(|(_, l, _)| l.ends_with("· plug-in")), "the tree lists it: {:?}", ui.items().iter().map(|r| r.1.clone()).collect::<Vec<_>>());
     assert!(ui.texts().iter().any(|t| t.contains("isn't installed here")), "it is still shown, as it is kept: {:?}", ui.texts());
-    ui.click("Use code");
+    assert!(ui.has("This keyframe runs a plug-in entry, not code."), "{:?}", ui.texts());
+    runs(&mut ui, "Code");
     assert!(ui.held(top, 0).is_none());
     assert!(ui.editor().is_some());
 }

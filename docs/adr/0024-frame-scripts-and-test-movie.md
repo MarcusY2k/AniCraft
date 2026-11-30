@@ -106,9 +106,9 @@ confirmation). Command plug-ins may call `actions.*` and `instance.*` but not `c
 
 * **Actions panel** (Window › Actions, **F9**, as in Animate): the keyframe at the playhead on
   the active layer, in the timeline being edited. (Later changes, #748: the panel is a tree of
-  every script and the code, a toolbar button "Without code" switches a keyframe to an action
-  list or a plug-in entry, and the selected button's, movie clip's or input text's events are
-  an *Events* section of Properties.) Actions are
+  every script and the code; a keyframe is switched to an action list or a plug-in entry, and
+  that list or entry edited, in a *Frame actions* section of Properties, and the selected
+  button's, movie clip's or input text's events are an *Events* section of Properties.) Actions are
   added from a menu and edited in place: targets from the document's instance names (dot
   paths, marked button or movie clip), frames by number or picked label, scenes from the
   scene list, properties from a list. No typing except a trace message.

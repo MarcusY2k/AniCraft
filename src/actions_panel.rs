@@ -9,12 +9,11 @@
 //! (`script.set`, typing coalesced into one undo step). A keyframe with nothing on it shows the
 //! same editor, empty: typing creates the script.
 //!
-//! The no-code ways to run something stay: the toolbar's "Without code" button switches the
-//! keyframe to a structured **action list** (targets, frames and labels come from the document's
-//! instance names, timelines and scenes, so nothing needs typing but a trace message) or to a
-//! frame-script **plug-in** entry, and "Use code" goes back. Each is one `actions.set`, so it
-//! undoes in one step. What a button, movie clip or input text instance does on events is edited
-//! in Properties (`instance_events.rs`), through the same list editor.
+//! The no-code ways to run something are in Properties, not here: a keyframe's **action list**
+//! or frame-script **plug-in** entry is chosen and edited in Properties › Frame actions
+//! (`frame_actions.rs`), and what a button, movie clip or input text instance does on events in
+//! Properties › Events (`instance_events.rs`). The panel names such a keyframe and what it does,
+//! read-only, where the code would be.
 
 use crate::a11y::Named;
 use crate::app::App;
@@ -23,7 +22,6 @@ use crate::icons::Icon;
 use crate::theme::{FORM_LABEL_DOCK, T, Type, font, form_row, text, with_type};
 use anicraft_engine::doc::actions::{Action, FrameRef, FrameScript, KINDS, Language, Property, Seg, SourceScript, Target};
 use anicraft_engine::doc::{Document, ElementKind, LayerId, LayerKind, SymbolId, SymbolKind, Timeline};
-use anicraft_engine::plugins::Kind;
 use serde_json::{Value, json};
 
 /// What the panel remembers (view state, not saved).
@@ -94,14 +92,14 @@ fn stacked(app: &mut App, ui: &mut egui::Ui) {
 }
 
 /// Where a frame edit goes: the params naming the timeline, layer and keyframe.
-struct FrameTarget {
-    base: Value,
-    script: Option<FrameScript>,
-    timeline: Timeline,
-    main: bool,
+pub(crate) struct FrameTarget {
+    pub(crate) base: Value,
+    pub(crate) script: Option<FrameScript>,
+    pub(crate) timeline: Timeline,
+    pub(crate) main: bool,
     /// Whether the keyframe's actions run (the main timeline or a movie clip, not a guide).
-    runs: bool,
-    at: KeyAt,
+    pub(crate) runs: bool,
+    pub(crate) at: KeyAt,
 }
 
 /// Whether the document uses scripts at all (a kept script, a linkage class or a document
@@ -165,144 +163,60 @@ fn is_kept(k: &anicraft_engine::doc::Keyframe) -> bool {
     matches!(k.script, Some(FrameScript::Source(_)))
 }
 
-/// The right side: the location label, the toolbar and what the keyframe holds, which is the
-/// code unless it was switched to an action list or a plug-in entry.
+/// The right side: the location label and the code, or what the keyframe runs instead when it
+/// holds an action list or a plug-in entry (changed in Properties).
 fn editor_side(app: &mut App, ui: &mut egui::Ui) {
     // Where Enter in the tree and Alt+F9 move the keyboard: set again when the code is drawn.
     app.script_nav.editor = None;
     let doc = app.s.doc.clone();
     let Some(t) = frame_target(app, ui, &doc) else { return };
     let source = t.script.as_ref().and_then(FrameScript::source).cloned();
-    let kind = match &t.script {
+    if !t.runs {
+        // Graphics, buttons and guides never run frame scripts; a kept one is still shown.
+        ui.label(text(Type::Caption, tr!("Frames here don't run (graphic and button timelines, guide layers); the script is kept with the document.")));
+    }
+    match holds(app, &t) {
+        Holds::Script => script_view(app, ui, &t, source.as_ref()),
+        kind => not_code(ui, &t, kind),
+    }
+}
+
+/// What a keyframe holds, as the panel and Properties show it: an action list opened on it but
+/// still empty counts as a list.
+pub(crate) fn holds(app: &App, t: &FrameTarget) -> Holds {
+    match &t.script {
         Some(FrameScript::Plugin(_)) => Holds::Plugin,
         Some(FrameScript::Source(_)) => Holds::Script,
         Some(FrameScript::Actions(list)) if !list.is_empty() => Holds::Actions,
         _ if app.actions.list_at == Some(t.at) => Holds::Actions,
         _ => Holds::Script,
+    }
+}
+
+/// A keyframe that runs an action list or a plug-in entry: what it does, one line each, and
+/// where to change it. Nothing here edits.
+fn not_code(ui: &mut egui::Ui, t: &FrameTarget, kind: Holds) {
+    let what = match kind {
+        Holds::Plugin => tr!("This keyframe runs a plug-in entry, not code."),
+        _ => tr!("This keyframe runs an action list, not code."),
     };
-    if !t.runs {
-        // Graphics, buttons and guides never run frame scripts; a kept one is still shown.
-        ui.label(text(Type::Caption, tr!("Frames here don't run (graphic and button timelines, guide layers); the script is kept with the document.")));
-    }
-    if toolbar(app, ui, &t, kind) {
-        return;
-    }
-    match (kind, &t.script) {
-        (Holds::Plugin, Some(FrameScript::Plugin(ps))) => scrolled(ui, "act_plugin", |ui| plugin_rows(app, ui, &t.base, &ps.id, &ps.entry)),
-        (Holds::Actions, _) => scrolled(ui, "act_list", |ui| {
-            let list = t.script.as_ref().map(|s| s.actions().to_vec()).unwrap_or_default();
-            let cx = Choices::new(&doc, &t.timeline, t.main);
-            if list.is_empty() {
-                ui.label(text(Type::Caption, tr!("No actions yet. Add one: Stop on a frame holds the movie there; a button's Click can then go on.")));
-            }
-            if let Some((new, live)) = edit_list(ui, "frame", &list, &cx) {
-                let mut p = t.base.clone();
-                p["actions"] = serde_json::to_value(&new).unwrap_or(Value::Null);
-                run(app, live, tr_noop!("Edit actions"), "actions.set", p);
-            }
-        }),
-        _ => script_view(app, ui, &t, source.as_ref()),
-    }
-}
-
-/// Rows that take the room under the toolbar and scroll when there are more than fit.
-fn scrolled(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
-    egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, add);
-}
-
-/// The toolbar row: "Without code" (an action list or a plug-in entry in place of code) and,
-/// when the keyframe holds one, "Use code". Returns whether the keyframe was switched, so the
-/// panel draws it again from the document. (The script editor's own buttons will join it, #733.)
-fn toolbar(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, kind: Holds) -> bool {
-    if !t.runs && kind == Holds::Script {
-        return false;
-    }
-    let mut to = None;
-    // A plug-in entry is offered only when a frame-script plug-in is installed to run it; one a
-    // keyframe already holds stays editable and can be switched back to code.
-    let plugins = !frame_scripts(app).is_empty();
-    ui.horizontal_wrapped(|ui| {
-        if t.runs {
-            ui.menu_button(tr!("Without code"), |ui| {
-                for (k, label, hint) in without_code(plugins) {
-                    if ui.selectable_label(kind == k, label).on_hover_text(hint).clicked() {
-                        if kind != k {
-                            to = Some(k);
-                        }
-                        ui.close();
-                    }
-                }
-            })
-            .response
-            .on_hover_text(tr!("Give this keyframe an action list or a plug-in entry instead of code"));
-        }
-        if kind != Holds::Script && ui.button(tr!("Use code")).on_hover_text(tr!("Go back to a script; the action list or plug-in entry on this keyframe is removed")).clicked() {
-            to = Some(Holds::Script);
-        }
-    });
-    match to {
-        Some(to) => {
-            switch_kind(app, t, kind, to);
-            true
-        }
-        None => false,
-    }
-}
-
-/// What the "Without code" menu offers: an action list always, a plug-in entry when a
-/// frame-script plug-in is installed.
-pub(crate) fn without_code(plugins: bool) -> Vec<(Holds, &'static str, &'static str)> {
-    let mut v = vec![(Holds::Actions, tr!("Action list"), tr!("A list of actions, in order"))];
-    if plugins {
-        v.push((Holds::Plugin, tr!("Plug-in entry"), tr!("An entry point of a frame-script plug-in (WebAssembly)")));
-    }
-    v
-}
-
-/// Changes what the keyframe holds. What it held goes (one undo step, with a hint).
-fn switch_kind(app: &mut App, t: &FrameTarget, from: Holds, to: Holds) {
-    app.actions.list_at = None;
-    let had = match &t.script {
-        Some(FrameScript::Actions(a)) => !a.is_empty(),
-        Some(_) => true,
-        None => false,
-    };
-    match to {
-        Holds::Actions => {
-            // The list opens empty; the first action added keeps it.
-            if had {
-                set_frame(app, &t.base, json!({"actions": []}));
-            }
-            app.actions.list_at = Some(t.at);
-        }
-        Holds::Plugin => {
-            if let Some((id, entry)) = frame_scripts(app).first().map(|(id, _, e)| (id.clone(), e.first().cloned().unwrap_or_else(|| "main".into()))) {
-                set_frame(app, &t.base, json!({"plugin": id, "entry": entry}));
-                app.status_ok(tr!("Frame script set — {undo} to undo", undo = app.undo_key()));
-            } else {
-                app.status_err(tr!("No frame-script plug-ins are installed (Commands › Install Plug-in…)"));
-                // The list it was on stays open.
-                if from == Holds::Actions {
-                    app.actions.list_at = Some(t.at);
-                }
-            }
-            return;
-        }
-        Holds::Script => {
-            // The editor shows the empty keyframe; the first line typed keeps the script.
-            if had {
-                set_frame(app, &t.base, json!({"actions": []}));
+    ui.label(text(Type::Body, what));
+    ui.add_space(4.0);
+    match &t.script {
+        Some(FrameScript::Actions(list)) if !list.is_empty() => {
+            for (i, a) in list.iter().enumerate() {
+                ui.label(text(Type::Body, format!("{}. {}", i + 1, crate::i18n::t_dyn(&a.describe()))));
             }
         }
+        Some(s @ FrameScript::Plugin(_)) => {
+            ui.label(text(Type::Body, crate::i18n::t_dyn(&s.describe()).into_owned()));
+        }
+        _ => {
+            ui.label(text(Type::Caption, tr!("No actions yet.")));
+        }
     }
-    if had {
-        let removed = match from {
-            Holds::Actions => tr!("Removed the actions — {undo} to undo", undo = app.undo_key()),
-            Holds::Plugin => tr!("Removed the plug-in frame script — {undo} to undo", undo = app.undo_key()),
-            Holds::Script => tr!("Removed the script — {undo} to undo", undo = app.undo_key()),
-        };
-        app.status_ok(removed);
-    }
+    ui.add_space(4.0);
+    ui.label(text(Type::Caption, tr!("Edit it, or write code here instead, in Properties › Frame actions.")));
 }
 
 /// The character index of a 1-based line and column in `text` (lines split at `\n`).
@@ -434,15 +348,14 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
 /// the playhead is in), under a short location label; or `None` when there is none, with the
 /// reason shown in the code's place.
 fn frame_target(app: &mut App, ui: &mut egui::Ui, doc: &Document) -> Option<FrameTarget> {
-    let tl = app.s.timeline().clone();
+    let tl = app.s.timeline();
     let layer = tl.layer(app.s.layer)?;
     let frame = app.s.frame;
-    let editing = app.s.editing_symbol();
     let k = layer.keyframe_at(frame);
     // The location: layer and frame, with the scene (when the movie has several) or the symbol
     // when that isn't obvious.
     let at_frame = k.map_or(frame, |k| k.start) + 1;
-    let owner = match editing {
+    let owner = match app.s.editing_symbol() {
         Some(id) => doc.symbol(id).map(|s| s.name.clone()),
         None if doc.scenes.len() > 1 => doc.scenes.get(app.s.scene).map(|s| s.name.clone()),
         None => None,
@@ -452,7 +365,7 @@ fn frame_target(app: &mut App, ui: &mut egui::Ui, doc: &Document) -> Option<Fram
         None => tr!("{layer}:{frame}", layer = layer.name.as_str(), frame = at_frame),
     };
     ui.label(text(Type::Heading, place));
-    if layer.kind == LayerKind::Folder || (layer.kind == LayerKind::Guide && !layer.keyframe_at(frame).is_some_and(is_kept)) {
+    if layer.kind == LayerKind::Folder || (layer.kind == LayerKind::Guide && !k.is_some_and(is_kept)) {
         ui.label(text(Type::Caption, tr!("Folders and guide layers don't run actions. Pick another layer in the timeline.")));
         return None;
     }
@@ -465,6 +378,19 @@ fn frame_target(app: &mut App, ui: &mut egui::Ui, doc: &Document) -> Option<Fram
         let key = app.keymap.primary("timeline.insert_keyframe").map(crate::platform::shortcut_label).unwrap_or_default();
         ui.label(text(Type::Caption, tr!("These run when the playhead enters frame {keyframe} (the keyframe). For frame {frame}, add a keyframe there ({key}).", keyframe = k.start + 1, frame = frame + 1, key = key)));
     }
+    keyframe(app, doc)
+}
+
+/// The keyframe under the playhead on the active layer of the timeline being edited, as the
+/// params an edit of it takes; `None` on a folder, a guide with nothing kept, or an empty frame.
+pub(crate) fn keyframe(app: &App, doc: &Document) -> Option<FrameTarget> {
+    let tl = app.s.timeline();
+    let layer = tl.layer(app.s.layer)?;
+    let k = layer.keyframe_at(app.s.frame)?;
+    if layer.kind == LayerKind::Folder || (layer.kind == LayerKind::Guide && !is_kept(k)) {
+        return None;
+    }
+    let editing = app.s.editing_symbol();
     // A movie clip's frames and the main timeline's run; a button's or graphic's don't.
     let in_clip = editing.is_none_or(|id| doc.symbol(id).is_some_and(|s| s.kind == SymbolKind::MovieClip));
     let runs = in_clip && layer.kind != LayerKind::Guide;
@@ -473,58 +399,6 @@ fn frame_target(app: &mut App, ui: &mut egui::Ui, doc: &Document) -> Option<Fram
         base["symbol"] = json!(id.0);
     }
     Some(FrameTarget { base, script: k.script.clone(), timeline: tl.clone(), main: editing.is_none(), runs, at: (editing, layer.id, k.start) })
-}
-
-/// Installed frame-script plug-ins: `(id, name, entries)`.
-fn frame_scripts(app: &App) -> Vec<(String, String, Vec<String>)> {
-    app.s.plugins.list().filter(|p| p.manifest().kind == Kind::FrameScript).map(|p| (p.id().to_string(), p.manifest().name.clone(), p.manifest().entries.clone())).collect()
-}
-
-fn plugin_rows(app: &mut App, ui: &mut egui::Ui, base: &Value, id: &str, entry: &str) {
-    let all = frame_scripts(app);
-    let installed = all.iter().find(|(p, _, _)| p == id);
-    let shown = installed.map_or_else(|| id.to_string(), |(_, n, _)| n.clone());
-    let mut pick: Option<(String, String)> = None;
-    form_row(ui, FORM_LABEL_DOCK, tr!("Plug-in"), |ui| {
-        egui::ComboBox::from_id_salt("act_plugin").width(crate::theme::fit(ui, 220.0)).selected_text(shown).show_ui(ui, |ui| {
-            for (pid, name, entries) in &all {
-                if ui.selectable_label(pid == id, name.as_str()).on_hover_text(pid.as_str()).clicked() {
-                    pick = Some((pid.clone(), entries.first().cloned().unwrap_or_else(|| "main".into())));
-                }
-            }
-        })
-        .response
-        .set_name(tr!("Plug-in"));
-    });
-    let entries = installed.map(|(_, _, e)| e.clone()).unwrap_or_default();
-    form_row(ui, FORM_LABEL_DOCK, tr!("Entry"), |ui| {
-        with_type(ui, Type::Data, |ui| {
-            egui::ComboBox::from_id_salt("act_entry").width(crate::theme::fit(ui, 160.0)).selected_text(entry).show_ui(ui, |ui| {
-                for e in &entries {
-                    if ui.selectable_label(e == entry, e.as_str()).clicked() {
-                        pick = Some((id.to_string(), e.clone()));
-                    }
-                }
-            })
-            .response
-            .set_name(tr!("Entry point"));
-        });
-    });
-    if installed.is_none() {
-        ui.label(text(Type::Caption, tr!("“{id}” isn't installed here: Test Movie says so and plays on.", id = id)).color(T.error));
-    }
-    ui.label(text(Type::Caption, tr!("The plug-in runs each time the playhead enters this keyframe, reads where the movie is, and sends actions back. It can't change the document.")));
-    if let Some((pid, e)) = pick {
-        set_frame(app, base, json!({"plugin": pid, "entry": e}));
-    }
-}
-
-fn set_frame(app: &mut App, base: &Value, extra: Value) {
-    let mut p = base.clone();
-    if let (Some(o), Some(e)) = (p.as_object_mut(), extra.as_object()) {
-        o.extend(e.clone());
-    }
-    app.run("actions.set", p);
 }
 
 /// Runs an edit: continuous ones (typing, dragging a number) coalesce into one undo step.
