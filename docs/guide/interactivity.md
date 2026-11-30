@@ -34,17 +34,29 @@ without a name. Dynamic and input text fields take an instance name too (see
 Open it with **Window › Actions** (**F9**). It floats beside your work and edits live: every
 change is one undo step. Keyframes with actions or a script show a small "a" on the timeline.
 
-It has two tabs: **Frame**, for what a keyframe does, and the instance tab, for what the
-selected button or movie clip does on events.
+The panel is the **Scripts** tree on the left and the keyframe's code on the right: a short
+location label (layer and frame, as `Actions:1`, with the scene when the movie has several, or
+the symbol you are inside), a toolbar row, the code filling the rest of the panel, and a line and
+column readout under it. What it shows follows the timeline and the tree: click a keyframe on the
+timeline, or a row in the tree. There are no pickers to choose a timeline or a keyframe, and the
+script language isn't set here: it is the document's, changed in **Properties › Document** or
+in **Publish Settings**. In a narrow panel the tree sits above the code.
 
-### Actions on a keyframe
+What a button or movie clip does on events is in **Properties**, not in this panel (see
+[Events on a button or movie clip](#events-on-a-button-or-movie-clip)).
+
+### Actions on a keyframe, without code
 
 1. Click the frame on the timeline. It needs a keyframe: press **F7** for a blank keyframe or
    **F6** for a keyframe if there isn't one. Many people keep actions on a layer of their own
-   called "Actions".
-2. Open the **Frame** tab. The **Timeline** menu says whose frames you are editing: the scene's
-   main timeline, or any movie clip in the Library.
-3. Leave **Type** on **Actions** and press **Add action**.
+   called "Actions". Scripts, action lists and plug-in entries on any keyframe of the document
+   are in the tree; to edit frames of a movie clip, enter it (double-click it, or choose its
+   row in the tree).
+2. Press **Without code** in the toolbar and choose **Action list**. The list editor takes the
+   place of the code. (**Plug-in entry** is offered too when a frame-script plug-in is
+   installed; see [Plug-ins](plugins.md).)
+3. Press **Add action**. Press **Use code** to go back to a script: the list is removed. Both
+   switches are one undo step.
 4. Pick the action and fill in its settings. Targets, frames, labels and scenes come from menus
    built from your document, so you rarely type anything.
 
@@ -70,8 +82,8 @@ panel says so.
 ### Events on a button or movie clip
 
 1. Select one button or movie clip instance on the stage. (A graphic can't have events; change
-   its symbol's **Type** in Properties first.)
-2. Open the instance tab in the Actions panel, or press **Actions…** in Properties.
+   its symbol's **Type** in Properties first.) An input text field has one event, **On change**.
+2. In **Properties**, open the **Events** section.
 3. Press **Add event** and choose one:
 
 | Event | When it fires |
@@ -133,11 +145,14 @@ window, it floats inside the editor and says why.
 
 ## Frame scripts in ActionScript 3.0
 
-Animate documents often carry ActionScript on their frames, and you can write your own. In the
-Actions panel's **Frame** tab, set **Type** to **Script**. The script view has line numbers, a
-**Language** menu and edits live; a burst of typing undoes in one step.
+Animate documents often carry ActionScript on their frames, and you can write your own. Select
+a keyframe and type in the Actions panel: an empty keyframe shows the editor, and the first line
+you type keeps the script. The editor has line numbers and colours the code, and edits live; a
+burst of typing undoes in one step. Under it, **Line 3 of 20, Col 7** says where the caret is.
+The document's script language is shown and changed in Properties, not here.
 
-Beside the editor, the **Scripts** tree lists every keyframe in the document that holds a script:
+Beside the editor, the **Scripts** tree lists every keyframe in the document that holds a script,
+an action list or a plug-in entry (a row says which when it isn't code):
 each scene in order, then a **Symbols** group with a sub-group for each symbol that has scripts,
 whether or not it is placed on a stage. A row reads layer, frame number and the frame's label if it
 has one; layers run top of the stack first, then frames ascending. Rows appear and go as you type or

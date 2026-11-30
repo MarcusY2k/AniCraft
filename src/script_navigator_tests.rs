@@ -11,7 +11,7 @@ use egui::{Event, Key, Modifiers, Pos2, Rect, vec2};
 use serde_json::json;
 use std::collections::{HashMap, HashSet};
 
-fn script(s: &mut Session, symbol: Option<u64>, layer: u64, frame: u32, text: &str) {
+pub(crate) fn script(s: &mut Session, symbol: Option<u64>, layer: u64, frame: u32, text: &str) {
     let mut p = json!({"layer": layer, "frame": frame, "text": text});
     if let Some(id) = symbol {
         p["symbol"] = json!(id);
@@ -21,7 +21,7 @@ fn script(s: &mut Session, symbol: Option<u64>, layer: u64, frame: u32, text: &s
 
 /// A movie with two scenes and symbols, scripts on several layers: kept scripts, in an order that
 /// is not the order they are listed in. The unplaced symbol is in no scene.
-fn movie() -> Session {
+pub(crate) fn movie() -> Session {
     let mut s = Session::new(sample::interactive());
     let main = s.doc.timeline(0).layers.iter().map(|l| (l.name.clone(), l.id.0)).collect::<Vec<_>>();
     // The top layer, the highest frame first; and the layer below it.
@@ -135,19 +135,19 @@ fn rows_follow_layer_names_labels_scenes_and_scripts() {
 
 // ----- the panel, driven as a person does ----------------------------------------------------
 
-struct Ui {
-    app: App,
+pub(crate) struct Ui {
+    pub(crate) app: App,
     ctx: egui::Context,
     /// The accessibility tree of the last frame.
-    nodes: HashMap<NodeId, Node>,
-    focus: Option<NodeId>,
+    pub(crate) nodes: HashMap<NodeId, Node>,
+    pub(crate) focus: Option<NodeId>,
 }
 
-fn open_panel(session: Session) -> Ui {
+pub(crate) fn open_panel(session: Session) -> Ui {
     let ctx = egui::Context::default();
     ctx.enable_accesskit();
     let mut app = App::with_context(&ctx, session, Some(std::path::PathBuf::from("unused.png")));
-    crate::actions_panel::open(&mut app, crate::actions_panel::Tab::Frame);
+    crate::actions_panel::open(&mut app);
     let mut ui = Ui { app, ctx, nodes: HashMap::new(), focus: None };
     ui.app.run("scene.select", json!({"scene": 0}));
     ui.settle();
@@ -155,7 +155,7 @@ fn open_panel(session: Session) -> Ui {
 }
 
 impl Ui {
-    fn frame(&mut self, events: Vec<Event>) {
+    pub(crate) fn frame(&mut self, events: Vec<Event>) {
         let mut all = vec![Event::ModifiersChanged(Modifiers::NONE)];
         all.extend(events);
         let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), events: all, ..Default::default() };
@@ -167,43 +167,43 @@ impl Ui {
         }
     }
 
-    fn settle(&mut self) {
+    pub(crate) fn settle(&mut self) {
         for _ in 0..4 {
             self.frame(Vec::new());
         }
     }
 
     /// The tree's rows top down, as a screen reader meets them.
-    fn items(&self) -> Vec<(NodeId, String, Node)> {
+    pub(crate) fn items(&self) -> Vec<(NodeId, String, Node)> {
         let mut v: Vec<(NodeId, String, Node)> = self.nodes.iter().filter(|(_, n)| n.role() == Role::TreeItem).filter_map(|(id, n)| Some((*id, n.label()?.to_string(), n.clone()))).collect();
         v.sort_by_key(|(_, _, n)| n.position_in_set());
         v
     }
 
-    fn row(&self, contains: &str) -> NodeId {
+    pub(crate) fn row(&self, contains: &str) -> NodeId {
         self.items().into_iter().find(|(_, l, _)| l.contains(contains)).map(|(id, ..)| id).unwrap_or_else(|| panic!("no row with {contains:?} in {:?}", self.items().iter().map(|r| r.1.clone()).collect::<Vec<_>>()))
     }
 
-    fn selected(&self) -> Vec<String> {
+    pub(crate) fn selected(&self) -> Vec<String> {
         self.items().into_iter().filter(|(_, _, n)| n.is_selected() == Some(true)).map(|(_, l, _)| l).collect()
     }
 
-    fn editor(&self) -> Option<String> {
+    pub(crate) fn editor(&self) -> Option<String> {
         self.nodes.values().find(|n| n.role() == Role::MultilineTextInput && n.label() == Some("Frame script")).and_then(|n| n.value().map(str::to_string))
     }
 
-    fn act(&mut self, id: NodeId, action: Action) {
+    pub(crate) fn act(&mut self, id: NodeId, action: Action) {
         self.frame(vec![Event::AccessKitActionRequest(ActionRequest { action, target_tree: TreeId::ROOT, target_node: id, data: None })]);
         self.settle();
     }
 
-    fn press(&mut self, key: Key, modifiers: Modifiers) {
+    pub(crate) fn press(&mut self, key: Key, modifiers: Modifiers) {
         self.frame(vec![Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers }]);
         self.frame(vec![Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers }]);
         self.settle();
     }
 
-    fn focused_label(&self) -> Option<String> {
+    pub(crate) fn focused_label(&self) -> Option<String> {
         self.focus.and_then(|id| self.nodes.get(&id)).and_then(|n| n.label().map(str::to_string))
     }
 }

@@ -389,9 +389,9 @@ The **Headless** column at the end of each table says whether `anicraft-cli` and
 
 | Feature | Status | Notes | Headless |
 |---|---|---|---|
-| Actions panel with a script editor, problems shown by line | **done** | [ADR 0024](adr/0024-frame-scripts-and-test-movie.md); [interactivity](guide/interactivity.md). |
-| Navigator tree of every script in the document (scenes, symbols, layer and frame; follows the timeline; keyboard tree) | **done** | Beside the editor in the Actions panel ([#719](https://github.com/storytold/anicraft/issues/719); [interactivity](guide/interactivity.md)). Symbols with scripts are listed whether or not they are placed. | yes (`script.list`, `find.goto`) |
-| Actions without writing code (a wizard) | **done** | The Actions panel's list of actions. |
+| Actions panel with a script editor, problems shown by line | **done** | [ADR 0024](adr/0024-frame-scripts-and-test-movie.md); [interactivity](guide/interactivity.md). The panel is the script tree and the code (location label, toolbar, line and column readout), with no Frame or Instance tabs, pickers or language row ([#748](https://github.com/storytold/anicraft/issues/748)). |
+| Navigator tree of every script in the document (scenes, symbols, layer and frame; follows the timeline; keyboard tree) | **done** | Beside the editor in the Actions panel ([#719](https://github.com/storytold/anicraft/issues/719); [interactivity](guide/interactivity.md)). Symbols with scripts are listed whether or not they are placed. Keyframes holding an action list or a plug-in entry are listed too ([#748](https://github.com/storytold/anicraft/issues/748)); `script.list` lists scripts only. | yes (`script.list`, `find.goto`) |
+| Actions without writing code (a wizard) | **done** | **Without code** in the Actions panel's toolbar switches a keyframe to a list of actions (or a plug-in entry); a button's, movie clip's or input text's events are lists in Properties › Events. |
 | Frame scripts: timeline control, events, properties, variables, functions, loops | **done** | [ADR 0052](adr/0052-actionscript-small-logic.md): a subset of ActionScript 3.0 that runs whole or not at all. |
 | ActionScript 3.0 beyond the subset: arrays, objects, `switch`, strings, classes | **partial** | P-031 ([#3](https://github.com/storytold/anicraft/issues/3)). Scripts are always kept with the document. |
 | Event model: bubbling, stage listeners, event fields | **partial** | P-031. |

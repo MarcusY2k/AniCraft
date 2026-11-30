@@ -170,8 +170,9 @@ To use one:
 
 1. Install it as above.
 2. Select a keyframe and open the Actions panel (**Window › Actions**, **F9**).
-3. Set **Type** to **Plug-in**, choose the plug-in, and pick its **Entry** point if it has
-   several.
+3. Press **Without code** in its toolbar and choose **Plug-in entry** (offered once a
+   frame-script plug-in is installed), choose the plug-in, and pick its **Entry** point if it
+   has several. **Use code** goes back to a script.
 4. Test the movie with **Control › Test Movie** (**Ctrl+Enter**). Messages from the script appear
    in the Output panel.
 

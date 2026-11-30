@@ -1,6 +1,7 @@
 //! The script navigator (#719): a tree beside the script editor in the Actions panel that lists
-//! every keyframe holding a script, grouped by scene (in scene order) and then by symbol, so
-//! the scripts of a document are one click away instead of three pickers deep.
+//! every keyframe holding something to run (a script, a no-code action list or a plug-in entry),
+//! grouped by scene (in scene order) and then by symbol, so the scripts of a document are one
+//! click away instead of three pickers deep.
 //!
 //! The tree is read from the document each frame, so rows appear, rename and go as scripts are
 //! typed or cleared and as layers, labels and scenes change. Choosing a row is `find.goto`
@@ -17,6 +18,7 @@
 use crate::app::App;
 use crate::icons::{self, Icon};
 use crate::theme::{T, TARGET, Type, color, font, text};
+use crate::actions_panel::Holds;
 use anicraft_engine::doc::actions::FrameScript;
 use anicraft_engine::doc::{Document, Keyframe, LayerId, SymbolId, Timeline};
 use egui::{Id, Key, Modifiers, Role, Sense, Stroke, StrokeKind, WidgetInfo, pos2, vec2};
@@ -38,9 +40,11 @@ pub enum GroupKey {
     Symbol(SymbolId),
 }
 
-/// A keyframe that holds a script.
+/// A keyframe that holds something to run.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Script {
+    /// A script, an action list or a plug-in entry.
+    pub holds: Holds,
     pub owner: Owner,
     pub layer: LayerId,
     pub layer_name: String,
@@ -92,27 +96,32 @@ pub struct View {
     /// Alt+F9 was pressed with the keyboard in the tree: the app takes keys first, so it is
     /// seen there and acted on when the tree is drawn.
     hop: bool,
-    /// The editor's id as the Frame tab last drew it: where Enter and Alt+F9 move focus.
+    /// The editor's id as the panel last drew it: where Enter and Alt+F9 move focus.
     pub editor: Option<Id>,
 }
 
-/// Whether a keyframe holds script text a person wrote.
-fn holds_script(k: &Keyframe) -> bool {
-    k.script.as_ref().and_then(FrameScript::source).is_some_and(|s| !s.text.trim().is_empty())
+/// What a keyframe holds that is worth a row: script text a person wrote, a list with an action
+/// in it, or a plug-in entry. A keyframe with none of them has no row.
+fn held(k: &Keyframe) -> Option<Holds> {
+    match k.script.as_ref()? {
+        FrameScript::Source(s) => (!s.text.trim().is_empty()).then_some(Holds::Script),
+        FrameScript::Actions(list) => (!list.is_empty()).then_some(Holds::Actions),
+        FrameScript::Plugin(_) => Some(Holds::Plugin),
+    }
 }
 
 /// The scripts of one timeline: layers top of the stack first, then frames ascending.
 fn scripts_of(tl: &Timeline, owner: Owner) -> Vec<Script> {
     let mut out = Vec::new();
     for l in &tl.layers {
-        let mut frames: Vec<(u32, &str)> = l.keyframes.iter().filter(|k| holds_script(k)).map(|k| (k.start, k.label.as_str())).collect();
-        frames.sort_by_key(|(f, _)| *f);
-        out.extend(frames.into_iter().map(|(frame, label)| Script { owner, layer: l.id, layer_name: l.name.clone(), frame, label: label.to_string() }));
+        let mut frames: Vec<(u32, &str, Holds)> = l.keyframes.iter().filter_map(|k| Some((k.start, k.label.as_str(), held(k)?))).collect();
+        frames.sort_by_key(|(f, ..)| *f);
+        out.extend(frames.into_iter().map(|(frame, label, holds)| Script { holds, owner, layer: l.id, layer_name: l.name.clone(), frame, label: label.to_string() }));
     }
     out
 }
 
-/// Every script of the document: each scene's in scene order, then each symbol's in the Library's
+/// Every keyframe of the document that holds something to run: each scene's in scene order, then each symbol's in the Library's
 /// order, whether or not the symbol is placed on a stage. Groups with no script are left out.
 pub fn groups(doc: &Document) -> Vec<(GroupKey, String, Vec<Script>)> {
     let mut out: Vec<(GroupKey, String, Vec<Script>)> = Vec::new();
@@ -164,16 +173,9 @@ fn parent_of(rows: &[Row], at: usize) -> Option<usize> {
     (0..at).rev().find(|i| rows.get(*i).is_some_and(|r| r.depth() < depth))
 }
 
-/// The keyframe the Actions panel shows, as a script row would name it: from the panel's own
-/// timeline pick when it has one, else from the timeline being edited, the active layer and the
-/// keyframe the playhead is in.
+/// The keyframe the Actions panel shows, as a script row would name it: the timeline being
+/// edited, the active layer and the keyframe the playhead is in.
 pub fn shown(app: &App) -> Option<RowKey> {
-    if let Some(sym) = app.actions.symbol {
-        let tl = &app.s.doc.symbol(sym)?.timeline;
-        let layer = app.actions.layer?;
-        let k = tl.layer(layer)?.keyframe_at(app.actions.frame)?;
-        return Some(RowKey::Script(Owner::Symbol(sym), layer, k.start));
-    }
     let owner = match app.s.editing.as_slice() {
         [] => Owner::Scene(app.s.scene),
         [.., last] => Owner::Symbol(last.symbol()?),
@@ -182,13 +184,18 @@ pub fn shown(app: &App) -> Option<RowKey> {
     Some(RowKey::Script(owner, app.s.layer, k.start))
 }
 
-/// What a script row says: layer, frame and the label if there is one. Its name for assistive
-/// technology is the same text.
+/// What a script row says: layer, frame and the label if there is one, then what the keyframe
+/// holds when it is not code. Its name for assistive technology is the same text.
 fn script_text(s: &Script) -> String {
-    if s.label.is_empty() {
+    let at = if s.label.is_empty() {
         tr!("{layer} · frame {frame}", layer = s.layer_name.as_str(), frame = s.frame + 1)
     } else {
         tr!("{layer} · frame {frame} · “{label}”", layer = s.layer_name.as_str(), frame = s.frame + 1, label = s.label.as_str())
+    };
+    match s.holds {
+        Holds::Script => at,
+        Holds::Actions => tr!("{row} · action list", row = at.as_str()),
+        Holds::Plugin => tr!("{row} · plug-in", row = at.as_str()),
     }
 }
 
@@ -199,7 +206,7 @@ fn group_text(name: &str, count: usize) -> String {
 /// What a row does when chosen.
 enum Act {
     Toggle(GroupKey),
-    /// Show a script; true when the keyboard asked, so the editor takes the focus.
+    /// Show a row's keyframe; true when the keyboard asked, so the editor takes the focus.
     Show(Script, bool),
     Focus(RowKey),
 }
@@ -255,7 +262,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, height: f32) {
             n.set_label(tr!("Scripts in this document"));
         });
         if list.is_empty() {
-            ui.label(text(Type::Caption, tr!("No scripts yet. A script typed on any keyframe is listed here.")));
+            ui.label(text(Type::Caption, tr!("Nothing to list yet. A keyframe with a script, an action list or a plug-in entry is listed here.")));
             return;
         }
         egui::ScrollArea::vertical().id_salt("script_nav_rows").max_height(height).auto_shrink([false, true]).show(ui, |ui| {
@@ -383,7 +390,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui, height: f32) {
             app.script_nav.cursor = Some(key);
             go(app, &script);
             // From the keyboard the editor takes the focus, as the script is what was asked for.
-            match app.script_nav.editor.filter(|_| keyboard) {
+            // (An action list or a plug-in entry has no code editor to move into.)
+            match app.script_nav.editor.filter(|_| keyboard && script.holds == Holds::Script) {
                 Some(editor) => ctx.memory_mut(|m| m.request_focus(editor)),
                 None => app.script_nav.pending = Some(key),
             }
@@ -408,7 +416,7 @@ fn stop_of(list: &[Row], cursor: Option<RowKey>, here: Option<RowKey>) -> Option
 }
 
 /// Shows `script`: opens its scene or enters its symbol, moves the playhead, picks the layer
-/// and selects the frame, and the Frame tab shows the script (`find.goto`).
+/// and selects the frame, and the panel shows what it holds (`find.goto`).
 pub fn go(app: &mut App, script: &Script) {
     app.playing = false;
     let mut p = json!({"layer": script.layer.0, "frame": script.frame});
@@ -416,10 +424,7 @@ pub fn go(app: &mut App, script: &Script) {
         Owner::Scene(i) => p["scene"] = json!(i),
         Owner::Symbol(id) => p["symbol"] = json!(id.0),
     }
-    // The Frame tab follows the timeline being edited, not a timeline picked in its list.
     if app.run("find.goto", p).is_some() {
-        app.actions.tab = crate::actions_panel::Tab::Frame;
-        app.actions.symbol = None;
         app.frame_sel = Some(crate::timeline::FrameSel::cell(script.layer, script.frame));
         let row = tr!("{layer} · frame {frame}", layer = script.layer_name.as_str(), frame = script.frame + 1);
         app.status_ok(tr!("Showing the script on {row}", row = row));
