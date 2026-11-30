@@ -204,9 +204,55 @@ var n:int = 1; switch (n) { }"})).unwrap();
     let list = s.execute("script.list", &json!({"text": false})).unwrap();
     assert_eq!((list["frames"][0]["runs"].as_bool(), list["frames"][0]["problems"][0]["line"].as_u64()), (Some(false), Some(2)));
     // Plug-ins may read and write kept scripts, as they may actions.
-    for id in ["script.set", "script.clear", "script.list", "script.set_class", "script.check", "script.format"] {
+    for id in ["script.set", "script.clear", "script.list", "script.set_class", "script.check", "script.format", "script.indent", "script.outdent", "script.toggle_comment", "script.duplicate_line"] {
         assert!(crate::cmds_plugin::plugin_may_call(id).is_ok(), "{id}");
     }
+}
+
+#[test]
+fn line_edits_change_the_script_in_one_step_and_count_characters() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    // A keyframe that runs an action list is left as it is.
+    let err = s.execute("script.indent", &json!({"layer": layer, "frame": 0})).unwrap_err();
+    assert!(err.to_string().contains("action list"), "{err}");
+    assert!(matches!(s.doc.timeline(0).layers[0].keyframes[0].script, Some(FrameScript::Actions(_))));
+
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": "é\nà"})).unwrap();
+    let steps = s.history_len();
+    // `to` is the first character of the second line, so that line stays put. 2 is a character
+    // index: the same byte offset would fall inside é.
+    let v = s.execute("script.indent", &json!({"layer": layer, "frame": 0, "from": 0, "to": 2})).unwrap();
+    assert_eq!(s.history_len(), steps + 1);
+    let text = kept(&s, 0, 0).unwrap().1;
+    let mut lines = text.lines();
+    let first = lines.next().unwrap();
+    let second = lines.next().unwrap();
+    assert!(first.ends_with('é') && first.chars().take_while(|c| c.is_whitespace()).count() > 0, "{text}");
+    assert!(second.starts_with('à'), "the line the selection ends on is unchanged: {text}");
+    assert!(v["primary"].as_u64() > v["anchor"].as_u64(), "the selection still covers the lines");
+    s.undo().unwrap();
+    assert_eq!(kept(&s, 0, 0).unwrap().1, "é\nà");
+
+    assert!(s.execute("script.outdent", &json!({"from": -1})).is_err(), "a negative index is refused");
+    let commented = s.execute("script.toggle_comment", &json!({"layer": layer, "frame": 0, "from": 0, "to": 1})).unwrap();
+    let text = kept(&s, 0, 0).unwrap().1;
+    assert!(text.lines().next().unwrap().starts_with("//") && text.lines().nth(1).unwrap().starts_with('à'), "{text}");
+    assert!(commented["anchor"].as_u64().is_some());
+    s.undo().unwrap();
+
+    s.execute("script.duplicate_line", &json!({"layer": layer, "frame": 0, "from": 0, "to": 0})).unwrap();
+    let text = kept(&s, 0, 0).unwrap().1;
+    let mut lines = text.lines();
+    let first = lines.next().unwrap();
+    assert_eq!(first, lines.next().unwrap(), "the caret's line is copied under it: {text}");
+    assert!(lines.next().is_some_and(|l| l.starts_with('à')), "{text}");
+    s.undo().unwrap();
+    assert_eq!(s.history_len(), steps, "each line edit was its own step");
+    let before = s.doc.clone();
+    assert!(s.execute("script.indent", &json!([1])).is_err(), "params that are not an object are refused");
+    assert!(s.execute("script.toggle_comment", &json!("x")).is_err());
+    assert!(s.doc == before, "a refused line edit changes nothing");
 }
 
 #[test]

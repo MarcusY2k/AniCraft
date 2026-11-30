@@ -169,7 +169,11 @@ fn editor_side(app: &mut App, ui: &mut egui::Ui) {
     // Where Enter in the tree and Alt+F9 move the keyboard: set again when the code is drawn.
     app.script_nav.editor = None;
     let doc = app.s.doc.clone();
-    let Some(t) = frame_target(app, ui, &doc) else { return };
+    let Some(t) = frame_target(app, ui, &doc) else {
+        app.script_nav.caret = None;
+        app.script_nav.pending_caret = None;
+        return;
+    };
     let source = t.script.as_ref().and_then(FrameScript::source).cloned();
     if !t.runs {
         // Graphics, buttons and guides never run frame scripts; a kept one is still shown.
@@ -177,7 +181,11 @@ fn editor_side(app: &mut App, ui: &mut egui::Ui) {
     }
     match holds(app, &t) {
         Holds::Script => script_view(app, ui, &t, source.as_ref()),
-        kind => not_code(ui, &t, kind),
+        kind => {
+            app.script_nav.caret = None;
+            app.script_nav.pending_caret = None;
+            not_code(ui, &t, kind);
+        }
     }
 }
 
@@ -328,20 +336,123 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
     if let Some(s) = src {
         script_status(ui, s, &links, &shown, editor_id, runs_when(s));
     }
+    let mut range = clamp_range(&edited, crate::code_editor::cursor_range(ui.ctx(), editor_id).unwrap_or((0, 0)));
+    if let Some(pending) = app.script_nav.pending_caret.take() {
+        range = clamp_range(&edited, pending);
+        crate::code_editor::set_cursor(ui.ctx(), editor_id, range.0, range.1);
+    }
+    app.script_nav.caret = Some(range);
+    let mut marks = load_marks(ui, editor_id, &edited);
+    let mut committed = false;
+    if let Some(press) = crate::code_editor::peek_press(ui, editor_id) {
+        match crate::code_aids::aid(&edited, range.0, range.1, press, &marks) {
+            Some(crate::code_aids::Aid::Type(edit)) => {
+                crate::code_editor::consume_press(ui, press);
+                // Whitespace alone is not a script (`script.set` clears it), so an aid that
+                // would only insert that into an empty editor does nothing.
+                if !(shown.trim().is_empty() && edit.text.trim().is_empty()) {
+                    edited = edit.text;
+                    range = clamp_range(&edited, (edit.anchor, edit.primary));
+                    marks = edit.marks;
+                    crate::code_editor::set_cursor(ui.ctx(), editor_id, range.0, range.1);
+                }
+            }
+            Some(crate::code_aids::Aid::Command(id)) => {
+                crate::code_editor::consume_press(ui, press);
+                app.script_nav.caret = Some(range);
+                let before = edited.clone();
+                run_aid(app, id);
+                edited = script_now(app);
+                if let Some(pending) = app.script_nav.pending_caret.take() {
+                    range = clamp_range(&edited, pending);
+                    crate::code_editor::set_cursor(ui.ctx(), editor_id, range.0, range.1);
+                }
+                marks = anicraft_engine::script_aids::retarget_marks(&marks, &before, &edited);
+                app.script_nav.caret = Some(range);
+                committed = true;
+            }
+            None => {}
+        }
+    }
+    let before_widget = edited.clone();
     // The code takes the height left, less the readout under it.
     let room = ui.available_height();
     let width = ui.available_width();
     let mut editor = |ui: &mut egui::Ui| CodeEditor::new(editor_id, &mut edited).name(tr!("Frame script")).hint(tr!("// Type or paste a frame script")).problems(&bad).rows(12).show(ui).changed();
-    let changed = if room.is_finite() { ui.allocate_ui(egui::vec2(width, (room - STATUS_H).max(0.0)), |ui| editor(ui)).inner } else { editor(ui) };
+    let _changed = if room.is_finite() { ui.allocate_ui(egui::vec2(width, (room - STATUS_H).max(0.0)), |ui| editor(ui)).inner } else { editor(ui) };
+    if edited != before_widget {
+        marks = anicraft_engine::script_aids::retarget_marks(&marks, &before_widget, &edited);
+    }
+    save_marks(ui, editor_id, &edited, &marks);
     // The caret, where egui keeps it for this editor.
-    let at = egui::text_edit::TextEditState::load(ui.ctx(), editor_id).and_then(|st| st.cursor.char_range()).map_or(0, |r| r.primary.index.into());
+    let at = crate::code_editor::cursor_range(ui.ctx(), editor_id).map_or(0, |(_, primary)| primary);
+    if let Some(now) = crate::code_editor::cursor_range(ui.ctx(), editor_id) {
+        app.script_nav.caret = Some(now);
+    }
     let (line, column, total) = caret_position(&edited, at);
     ui.label(text(Type::Data, tr!("Line {line} of {total}, Col {col}", line = line, total = total, col = column)).color(T.text_dim));
-    if changed && edited != shown {
+    if !committed && edited != shown {
         let mut p = t.base.clone();
         p["text"] = json!(edited);
         run(app, true, tr_noop!("Edit script"), "script.set", p);
     }
+}
+
+fn clamp_range(text: &str, range: (usize, usize)) -> (usize, usize) {
+    let n = text.chars().count();
+    (range.0.min(n), range.1.min(n))
+}
+
+/// The script on the keyframe the panel is showing, as the editor spells line breaks.
+fn script_now(app: &App) -> String {
+    let Some(src) = app.s.timeline().layer(app.s.layer).and_then(|l| l.keyframe_at(app.s.frame)).and_then(|k| k.script.as_ref()).and_then(FrameScript::source) else {
+        return String::new();
+    };
+    if src.text.contains('\r') { src.text.replace("\r\n", "\n") } else { src.text.clone() }
+}
+
+#[derive(Clone)]
+struct Closers {
+    text: String,
+    marks: Vec<anicraft_engine::script_aids::Mark>,
+}
+
+fn closers_id(editor: egui::Id) -> egui::Id {
+    editor.with("script_closers")
+}
+
+/// Closers this editor inserted for this exact text. A different buffer (undo, another
+/// keyframe) drops them, so a closer the person typed is never stepped over.
+fn load_marks(ui: &egui::Ui, editor: egui::Id, text: &str) -> Vec<anicraft_engine::script_aids::Mark> {
+    ui.data(|d| d.get_temp::<Closers>(closers_id(editor))).filter(|s| s.text == text).map(|s| s.marks).unwrap_or_default()
+}
+
+fn save_marks(ui: &egui::Ui, editor: egui::Id, text: &str, marks: &[anicraft_engine::script_aids::Mark]) {
+    let chars: Vec<char> = text.chars().collect();
+    let marks = marks.iter().copied().filter(|m| chars.get(m.at).copied() == Some(m.ch)).collect();
+    ui.data_mut(|d| d.insert_temp(closers_id(editor), Closers { text: text.to_string(), marks }));
+}
+
+/// Whether `id` is one of the editor's line commands.
+pub(crate) fn is_script_aid(id: &str) -> bool {
+    matches!(id, "script.indent" | "script.outdent" | "script.toggle_comment" | "script.duplicate_line")
+}
+
+/// Runs a line command on the editor's selection. The open burst of typing is closed first,
+/// so the command is its own undo step. The caret it returns is applied when the editor draws.
+pub(crate) fn run_aid(app: &mut App, id: &'static str) {
+    app.s.end_gesture();
+    let mut p = json!({});
+    if let Some((anchor, primary)) = app.script_nav.caret {
+        p["from"] = json!(anchor);
+        p["to"] = json!(primary);
+    }
+    let Some(v) = app.run(id, p) else { return };
+    let Some(anchor) = v.get("anchor").and_then(Value::as_u64) else { return };
+    let Some(primary) = v.get("primary").and_then(Value::as_u64) else { return };
+    let range = (usize::try_from(anchor).unwrap_or(usize::MAX), usize::try_from(primary).unwrap_or(usize::MAX));
+    app.script_nav.pending_caret = Some(range);
+    app.script_nav.caret = Some(range);
 }
 
 /// The keyframe the panel shows (the timeline being edited, its active layer and the keyframe

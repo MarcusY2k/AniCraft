@@ -206,6 +206,19 @@ impl Ui {
     pub(crate) fn focused_label(&self) -> Option<String> {
         self.focus.and_then(|id| self.nodes.get(&id)).and_then(|n| n.label().map(str::to_string))
     }
+
+    /// Puts the editor's selection at character indices `(anchor, primary)` for the next key.
+    pub(crate) fn editor_select(&mut self, anchor: usize, primary: usize) {
+        self.app.script_nav.caret = Some((anchor, primary));
+        let Some(id) = self.app.script_nav.editor else { return };
+        crate::code_editor::set_cursor(&self.ctx, id, anchor, primary);
+    }
+
+    /// The editor's selection, `(anchor, primary)`.
+    pub(crate) fn editor_range(&self) -> Option<(usize, usize)> {
+        let id = self.app.script_nav.editor?;
+        crate::code_editor::cursor_range(&self.ctx, id)
+    }
 }
 
 #[test]

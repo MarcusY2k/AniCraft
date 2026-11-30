@@ -9,7 +9,7 @@ use anicraft_engine::Session;
 use anicraft_engine::doc::actions::{ButtonEvent, FrameScript};
 use anicraft_engine::doc::{ElementKind, sample};
 use egui::accesskit::{Action, NodeId};
-use egui::Event;
+use egui::{Event, Key, Modifiers};
 use serde_json::json;
 use std::collections::HashSet;
 
@@ -120,6 +120,189 @@ fn typing_on_a_keyframe_with_nothing_creates_a_script() {
     ui.frame(vec![Event::Text("stop();".into())]);
     ui.settle();
     assert!(matches!(ui.held(top, 10), Some(FrameScript::Source(s)) if s.text == "stop();"), "{:?}", ui.held(top, 10));
+}
+
+fn lead(line: &str) -> usize {
+    line.chars().take_while(|c| *c == ' ' || *c == '\t').count()
+}
+
+/// A blank keyframe with the code editor on screen, and its layer.
+fn blank_editor() -> (Ui, u64) {
+    let mut ui = open_panel(movie());
+    let top = ui.app.s.timeline().layers[0].id.0;
+    ui.app.run("layer.select", json!({"layer": top}));
+    ui.app.run("timeline.goto", json!({"frame": 10}));
+    ui.app.run("timeline.insert_blank_keyframe", json!({}));
+    ui.settle();
+    (ui, top)
+}
+
+fn focus_editor(ui: &mut Ui) {
+    let id = ui.find("Frame script").unwrap_or_else(|| panic!("no editor: {:?}", ui.texts()));
+    ui.act(id, Action::Focus);
+}
+
+fn type_in(ui: &mut Ui, text: &str) {
+    ui.frame(vec![Event::Text(text.into())]);
+    ui.settle();
+}
+
+fn code(ui: &Ui) -> String {
+    ui.editor().unwrap_or_else(|| panic!("no script text: {:?}", ui.texts()))
+}
+
+#[test]
+fn typing_a_bracket_closes_the_pair_and_a_typed_closer_does_not_step_over() {
+    let (mut ui, _) = blank_editor();
+    focus_editor(&mut ui);
+    type_in(&mut ui, "(");
+    let paired = code(&ui);
+    let mid = ui.editor_range().expect("the caret after the pair");
+    let chars: Vec<char> = paired.chars().collect();
+    assert_eq!(mid.0, mid.1, "the caret is not a selection");
+    assert_eq!((chars.get(mid.0.saturating_sub(1)).copied(), chars.get(mid.0).copied()), (Some('('), Some(')')), "the caret sits between the pair: {paired:?} at {mid:?}");
+    type_in(&mut ui, ")");
+    assert_eq!(code(&ui), paired, "the closer that was just inserted is stepped over");
+    let after = ui.editor_range().expect("the caret moved");
+    assert!(after.0 > mid.0 && after.0 == after.1, "the caret moved past that closer: {after:?}");
+
+    // A closer already in the script, with no mark from this editor, is typed in.
+    ui.app.run("script.set", json!({"text": "()"}));
+    ui.settle();
+    focus_editor(&mut ui);
+    ui.editor_select(1, 1);
+    type_in(&mut ui, ")");
+    assert_eq!(code(&ui).chars().filter(|c| *c == ')').count(), 2, "a closer the editor did not insert is a character: {:?}", code(&ui));
+
+    // A character typed over a selection replaces it, and a paste is kept as pasted.
+    ui.app.run("script.set", json!({"text": "abcd"}));
+    ui.settle();
+    focus_editor(&mut ui);
+    ui.editor_select(0, 4);
+    type_in(&mut ui, "(");
+    assert_eq!(code(&ui), "(", "a selection is replaced, not wrapped");
+    ui.editor_select(1, 1);
+    ui.frame(vec![Event::Paste("(\n  {".into())]);
+    ui.settle();
+    assert_eq!(code(&ui), "((\n  {", "pasted text is not closed or re-indented");
+}
+
+#[test]
+fn return_keeps_the_indent_and_opens_a_line_between_braces() {
+    let (mut ui, _) = blank_editor();
+    ui.app.run("script.set", json!({"text": "  xy"}));
+    ui.settle();
+    focus_editor(&mut ui);
+    let end = "  xy".chars().count();
+    ui.editor_select(end, end);
+    ui.press(Key::Enter, Modifiers::NONE);
+    let text = code(&ui);
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert!(lines.len() > 1, "{text:?}");
+    assert_eq!(lead(lines[0]), lead(lines[1]), "the new line keeps this line's indent: {lines:?}");
+    assert!(lines[0].contains("xy") && lines[1].trim().is_empty());
+
+    let src = "  {} else {";
+    let at = src.chars().position(|c| c == '{').expect("the brace") + 1;
+    ui.app.run("script.set", json!({"text": src}));
+    ui.settle();
+    focus_editor(&mut ui);
+    ui.editor_select(at, at);
+    ui.press(Key::Enter, Modifiers::NONE);
+    let text = code(&ui);
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert!(lines.len() >= 3, "the closer moves to its own line: {text:?}");
+    assert!(lead(lines[1]) > lead(lines[0]), "the line between is indented further: {lines:?}");
+    assert_eq!(lead(lines[0]), lead(lines[2]), "the closer keeps the outer indent: {lines:?}");
+    assert!(lines[2].trim_start().starts_with('}') && lines.iter().any(|l| l.contains("else")), "what followed the closer stays: {lines:?}");
+    let caret = ui.editor_range().expect("the caret").1;
+    assert_eq!(text.chars().take(caret).filter(|c| *c == '\n').count(), 1, "the caret is on the line between");
+}
+
+#[test]
+fn tab_inserts_spaces_on_one_line_and_indents_and_outdents_several() {
+    let (mut ui, _) = blank_editor();
+    ui.app.run("script.set", json!({"text": "keep"}));
+    ui.settle();
+    focus_editor(&mut ui);
+    ui.editor_select(4, 4);
+    ui.press(Key::Tab, Modifiers::NONE);
+    let once = code(&ui);
+    assert!(once.starts_with("keep") && once.chars().any(char::is_whitespace) && !once.contains('\t'), "a caret on one line inserts spaces there: {once:?}");
+    ui.press(Key::Z, Modifiers::COMMAND);
+    assert_eq!(code(&ui), "keep", "that insert is one undo step");
+
+    let src = "aa\nbb\ncc";
+    let end = "aa\nbb\n".chars().count();
+    ui.app.run("script.set", json!({"text": src}));
+    ui.settle();
+    focus_editor(&mut ui);
+    ui.editor_select(0, end);
+    ui.press(Key::Tab, Modifiers::NONE);
+    let text = code(&ui);
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert!(lead(lines[0]) > 0 && lead(lines[1]) > 0, "the lines the selection covers are indented: {lines:?}");
+    assert_eq!(lead(lines[2]), 0, "a line the selection only ends on is left alone: {lines:?}");
+    assert!(lines[0].contains("aa") && lines[1].contains("bb") && lines[2].contains("cc"));
+    let (anchor, primary) = ui.editor_range().expect("the selection grew to the lines");
+    assert!(primary > anchor, "the selection still covers more than a caret");
+    ui.press(Key::Tab, Modifiers::SHIFT);
+    assert_eq!(code(&ui), src, "outdent gives back what indent added");
+}
+
+#[test]
+fn indent_comment_and_duplicate_are_commands_and_each_undoes_alone() {
+    let (mut ui, _) = blank_editor();
+    focus_editor(&mut ui);
+    type_in(&mut ui, "x");
+    ui.press(Key::CloseBracket, Modifiers::COMMAND);
+    let indented = code(&ui);
+    assert!(indented.contains('x') && lead(indented.lines().next().unwrap_or("")) > lead("x"), "the indent command indents the caret's line: {indented:?}");
+    ui.press(Key::Z, Modifiers::COMMAND);
+    assert_eq!(code(&ui), "x", "undo removes the indent and leaves the typing");
+    ui.press(Key::Z, Modifiers::COMMAND);
+    assert_eq!(code(&ui), "", "the typing was its own step");
+
+    let src = "keep\n\n    note";
+    ui.app.run("script.set", json!({"text": src}));
+    ui.settle();
+    focus_editor(&mut ui);
+    ui.editor_select(0, src.chars().count());
+    ui.press(Key::Slash, Modifiers::COMMAND);
+    let text = code(&ui);
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert!(lines[0].starts_with("//") && !lines[0][2..].starts_with("//"), "the mark goes at column 0: {lines:?}");
+    assert!(lines[1].trim().is_empty(), "a blank line is unchanged: {lines:?}");
+    assert!(lines[2].starts_with("//"), "an indented line is commented too: {lines:?}");
+    ui.press(Key::Slash, Modifiers::COMMAND);
+    assert_eq!(code(&ui), src, "the same command takes the mark off again");
+
+    ui.app.run("script.set", json!({"text": "alpha\nbeta"}));
+    ui.settle();
+    focus_editor(&mut ui);
+    ui.editor_select(1, 1);
+    ui.press(Key::D, Modifiers::COMMAND | Modifiers::ALT);
+    let text = code(&ui);
+    let lines: Vec<&str> = text.split('\n').collect();
+    assert_eq!(lines[0], lines[1], "the caret's line is copied under it: {text:?}");
+    assert_eq!(lines.get(2).copied(), Some("beta"));
+    let at = ui.editor_range().expect("the caret moved onto the copy");
+    assert_eq!(at.0, at.1);
+    let col = at.0 - lines[0].chars().count() - 1;
+    assert_eq!(col, 1, "the caret keeps its column on the copy");
+}
+
+#[test]
+fn escape_leaves_the_editor_and_the_next_tab_does_not_indent() {
+    let (mut ui, _) = blank_editor();
+    ui.app.run("script.set", json!({"text": "keep"}));
+    ui.settle();
+    focus_editor(&mut ui);
+    assert_eq!(ui.focused_label().as_deref(), Some("Frame script"));
+    ui.press(Key::Escape, Modifiers::NONE);
+    ui.press(Key::Tab, Modifiers::NONE);
+    assert_ne!(ui.focused_label().as_deref(), Some("Frame script"), "Tab after Escape is not still in the editor");
+    assert_eq!(code(&ui), "keep", "that Tab did not indent the script");
 }
 
 #[test]

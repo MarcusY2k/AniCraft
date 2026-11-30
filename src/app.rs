@@ -3947,6 +3947,12 @@ impl App {
             self.status_err(crate::i18n::t(why));
             return;
         }
+        // The script editor's line commands use the caret the panel stored (the menu and
+        // shortcuts run before the editor is drawn) and each one is its own undo step.
+        if crate::actions_panel::is_script_aid(id) {
+            crate::actions_panel::run_aid(self, id);
+            return;
+        }
         // Edit Multiple Frames (ADR 0047, 0051) selects and edits on every keyframe between the
         // markers: the Edit menu, Align and Transform act there.
         if crate::onion::editing(self) && crate::onion::invoke(self, id) {
@@ -4495,6 +4501,16 @@ impl App {
         });
         if let Some(forward) = panel_step {
             self.focus_panel(ctx, forward);
+        }
+        // The script editor keeps Tab and letters, but its own commands, and undo and redo,
+        // still run: the buffer is the document's, so the field's own undo would fight it.
+        if self.script_nav.editor.is_some_and(|id| ctx.memory(|m| m.focused()) == Some(id)) {
+            const WANT: &[&str] = &["edit.undo", "edit.redo", "script.indent", "script.outdent", "script.toggle_comment", "script.duplicate_line"];
+            let keys: Vec<(Modifiers, Key, &'static str)> = self.shortcuts.iter().filter(|(_, _, id)| WANT.contains(id)).copied().collect();
+            let fire: Vec<&'static str> = ctx.input_mut(|i| keys.iter().filter_map(|(m, k, id)| i.consume_key(*m, *k).then_some(*id)).collect());
+            for id in fire {
+                self.invoke(id);
+            }
         }
         // Who has the keyboard (ADR 0022): nothing focused, or the stage or timeline, gets every
         // shortcut. A focused control (button, checkbox, menu) keeps Enter, Space and the arrows

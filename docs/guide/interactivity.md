@@ -149,7 +149,15 @@ window, it floats inside the editor and says why.
 Animate documents often carry ActionScript on their frames, and you can write your own. Select
 a keyframe and type in the Actions panel: an empty keyframe shows the editor, and the first line
 you type keeps the script. The editor has line numbers and colours the code, and edits live; a
-burst of typing undoes in one step. Under it, **Line 3 of 20, Col 7** says where the caret is.
+burst of typing undoes in one step. Typing `(` `[` `{` or a quote inserts the closing character
+after the caret, and typing that closer again moves past it. Return keeps the line's indent;
+between `{` and `}` it opens an indented line and leaves the closing brace on the line below.
+Tab indents the selected lines, or inserts spaces when the caret is on one line, and Shift+Tab
+outdents. **Edit › Indent Lines**, **Outdent Lines**, **Toggle Comment** and **Duplicate Line**
+do the same (`script.indent`, `script.outdent`, `script.toggle_comment`, `script.duplicate_line`),
+and each of those is its own undo step. Toggle Comment puts `//` at the start of the line.
+Escape leaves the editor, so the next Tab can move to another control. Text you paste is
+inserted as it is. Under the editor, **Line 3 of 20, Col 7** says where the caret is.
 
 The script language belongs to the whole document, as in Animate: every script in it is
 ActionScript 3.0, or every one is ActionScript 1.0 & 2.0. Change it in **Properties › Document**
