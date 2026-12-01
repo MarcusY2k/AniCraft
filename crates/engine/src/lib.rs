@@ -1319,12 +1319,26 @@ impl Session {
 
     /// Selected elements in the editable keyframe (copy-on-write: only these are cloned).
     pub(crate) fn selected_elements_mut(&mut self) -> Result<Vec<&mut Element>> {
+        self.selected_elements_in_mut(KeyEdit::Artwork)
+    }
+
+    /// Selected elements in the editable keyframe for `what` (copy-on-write: only these are
+    /// cloned).
+    pub(crate) fn selected_elements_in_mut(&mut self, what: KeyEdit) -> Result<Vec<&mut Element>> {
         let sel: std::collections::HashSet<ElementId> = self.selection.on(self.layer).into_iter().collect();
         if sel.is_empty() {
             return Err(EngineError::State("nothing is selected".into()));
         }
-        let kf = self.editable_keyframe()?;
+        let kf = self.editable_keyframe_in(what)?;
         Ok(kf.elements_mut_where(|id| sel.contains(&id)))
+    }
+
+    /// [`Session::selected_elements_mut`] at the playhead for instance properties (`element.set_loop`
+    /// with `keyframe: true`): unlike [`Session::selected_props_mut`], on an armature layer this
+    /// edits only the current pose keyframe so earlier frames keep what they showed.
+    pub(crate) fn selected_props_here_mut(&mut self) -> Result<Vec<&mut Element>> {
+        let on_armature = self.timeline().layer(self.layer).is_some_and(|l| l.kind == LayerKind::Armature);
+        self.selected_elements_in_mut(if on_armature { KeyEdit::Pose } else { KeyEdit::Artwork })
     }
 
     /// [`Session::selected_elements_mut`] for the properties an instance keeps however it is

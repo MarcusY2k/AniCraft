@@ -813,8 +813,9 @@ fn set_loop(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Create Keyframe (P-026): the change starts at the playhead, and the frames before it
     // keep what they showed. (A command that fails is undone, the new keyframe with it.)
+    let keyframe = opt_bool(p, "keyframe")?.unwrap_or(false);
     let mut made = false;
-    if opt_bool(p, "keyframe")?.unwrap_or(false) {
+    if keyframe {
         let frame = s.frame;
         let layer = s.layer_mut(None)?;
         if layer.keyframe_at(frame).is_some_and(|k| k.start != frame && k.motion.is_none()) {
@@ -823,7 +824,8 @@ fn set_loop(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     let mut seen: HashSet<ElementId> = HashSet::new();
-    for e in s.selected_props_mut()? {
+    let els = if keyframe { s.selected_props_here_mut()? } else { s.selected_props_mut()? };
+    for e in els {
         if let ElementKind::Symbol { loop_mode, first_frame, .. } = &mut e.kind {
             if let Some(m) = mode {
                 *loop_mode = m;
