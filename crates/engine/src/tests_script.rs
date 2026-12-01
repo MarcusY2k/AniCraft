@@ -89,6 +89,92 @@ fn document_script_language_updates_all_scripts_normalizes_paste_and_infers_lega
 }
 
 #[test]
+fn scripts_pin_per_timeline_and_unpin_without_touching_the_document() {
+    let mut s = Session::new(sample::interactive());
+    let scene_layer = s.doc.timeline(0).layers[0].id.0;
+    s.execute("script.set", &json!({"layer": scene_layer, "frame": 0, "text": "stop();"})).unwrap();
+    s.execute("scene.new", &json!({"name": "Credits"})).unwrap();
+    let credits = s.scene;
+    let credits_layer = s.timeline().layers[0].id.0;
+    s.execute("script.set", &json!({"layer": credits_layer, "frame": 0, "text": "play();"})).unwrap();
+    s.execute("scene.select", &json!({"scene": 0})).unwrap();
+    s.execute("layer.select", &json!({"layer": scene_layer})).unwrap();
+    s.execute("timeline.goto", &json!({"frame": 0})).unwrap();
+    let before = s.doc.clone();
+    // The script in front, and pinning it again, are one tab, and the second pin brings it forward.
+    let v = s.execute("script.pin", &json!({})).unwrap();
+    assert_eq!((v["count"].as_u64(), v["already_pinned"].as_bool()), (Some(1), Some(false)), "{v}");
+    assert_eq!(s.script_pins.len(), 1);
+    assert!(s.script_pin_active.as_ref().is_some_and(|p| p.scene == 0 && p.layer.0 == scene_layer && p.frame == 0));
+    s.execute("timeline.goto", &json!({"frame": 5})).unwrap();
+    let v = s.execute("script.pin", &json!({"scene": 0, "layer": scene_layer, "frame": 0})).unwrap();
+    assert_eq!((v["count"].as_u64(), v["already_pinned"].as_bool()), (Some(1), Some(true)), "{v}");
+    // Another scene can be pinned by its params while a different scene is open.
+    let v = s.execute("script.pin", &json!({"scene": credits, "layer": credits_layer, "frame": 0})).unwrap();
+    assert_eq!(v["count"], 2, "{v}");
+    assert!(
+        s.script_pins.iter().any(|p| p.symbol.is_none() && p.scene == credits && p.layer.0 == credits_layer),
+        "the credits script is pinned: {:?}",
+        s.script_pins
+    );
+    // Moving the timeline selection leaves every pin where it was.
+    let pins = s.script_pins.clone();
+    s.execute("timeline.goto", &json!({"frame": 30})).unwrap();
+    s.execute("scene.select", &json!({"scene": 0})).unwrap();
+    s.execute("layer.select", &json!({"layer": scene_layer})).unwrap();
+    assert_eq!(s.script_pins, pins);
+    // Unpinning the one in front brings its left neighbour forward; none is a no-op.
+    let v = s.execute("script.unpin", &json!({})).unwrap();
+    assert_eq!((v["unpinned"].as_bool(), v["count"].as_u64()), (Some(true), Some(1)), "{v}");
+    assert!(s.script_pin_active.as_ref().is_some_and(|p| p.scene == 0));
+    s.script_pin_active = None;
+    let v = s.execute("script.unpin", &json!({})).unwrap();
+    assert_eq!((v["unpinned"].as_bool(), v["count"].as_u64()), (Some(false), Some(1)), "nothing in front: a no-op, not an error");
+    // Unpin All takes them all; again is still fine.
+    let v = s.execute("script.unpin_all", &json!({})).unwrap();
+    assert_eq!((v["unpinned"].as_u64(), v["count"].as_u64()), (Some(1), Some(0)), "{v}");
+    assert!(s.script_pins.is_empty() && s.script_pin_active.is_none());
+    let v = s.execute("script.unpin_all", &json!({})).unwrap();
+    assert_eq!(v["unpinned"], 0);
+    assert!(s.doc == before, "pinning and unpinning are view state: the document is unchanged");
+}
+
+#[test]
+fn a_pinned_symbol_script_and_a_pinned_scene_script_both_take_edits_by_their_own_place() {
+    let mut s = Session::new(sample::interactive());
+    let scene_layer = s.doc.timeline(0).layers[0].id.0;
+    s.execute("script.set", &json!({"layer": scene_layer, "frame": 0, "text": "stop();"})).unwrap();
+    let spinner = s.doc.library.iter().find(|x| x.kind == SymbolKind::MovieClip).unwrap().id.0;
+    let spinner_layer = s.doc.symbol(SymbolId(spinner)).unwrap().timeline.layers[0].id.0;
+    s.execute("script.set", &json!({"symbol": spinner, "layer": spinner_layer, "frame": 0, "text": "play();"})).unwrap();
+    let spinner_pin = s.execute("script.pin", &json!({"symbol": spinner, "layer": spinner_layer, "frame": 0})).unwrap();
+    assert_eq!(spinner_pin["pinned"]["symbol"], spinner);
+    assert!(s.script_pin_active.as_ref().is_some_and(|p| p.symbol == Some(SymbolId(spinner))));
+    // The pinned scene script is edited by naming its scene, while the playhead is elsewhere.
+    s.execute("timeline.goto", &json!({"frame": 20})).unwrap();
+    s.execute("script.set", &json!({"scene": 0, "layer": scene_layer, "frame": 0, "text": "gotoAndStop(3);"})).unwrap();
+    assert_eq!(kept(&s, 0, 0), Some((Language::ActionScript3, "gotoAndStop(3);".into())), "the scene pin's own keyframe changed");
+    assert_eq!(
+        s.doc.symbol(SymbolId(spinner)).unwrap().timeline.layers[0].keyframes[0]
+            .script
+            .as_ref()
+            .and_then(FrameScript::source)
+            .map(|x| x.text.as_str()),
+        Some("play();"),
+        "the symbol's script did not"
+    );
+    // Unpinning one names it, and leaves the other.
+    let v = s.execute("script.unpin", &json!({"symbol": spinner, "layer": spinner_layer, "frame": 0})).unwrap();
+    assert_eq!((v["unpinned"].as_bool(), v["count"].as_u64()), (Some(true), Some(0)), "{v}");
+    // An out-of-range scene is refused, as elsewhere.
+    assert!(s.execute("script.pin", &json!({"scene": 9999, "layer": scene_layer, "frame": 0})).is_err());
+    for id in ["script.pin", "script.unpin", "script.unpin_all"] {
+        assert!(crate::find_command(id).is_some(), "{id} is registered");
+        assert!(crate::cmds_plugin::plugin_may_call(id).is_ok(), "plug-ins may pin scripts: {id}");
+    }
+}
+
+#[test]
 fn bad_script_params_are_refused_whole() {
     let mut s = Session::new(sample::interactive());
     let layer = s.doc.timeline(0).layers[0].id.0;

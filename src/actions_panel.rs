@@ -15,11 +15,12 @@
 //! Properties › Events (`instance_events.rs`). The panel names such a keyframe and what it does,
 //! read-only, where the code would be.
 
-use crate::a11y::Named;
+use crate::a11y::{Named, control};
 use crate::app::App;
 use crate::code_editor::CodeEditor;
 use crate::icons::Icon;
 use crate::theme::{FORM_LABEL_DOCK, T, Type, font, form_row, text, with_type};
+use anicraft_engine::ScriptPin;
 use anicraft_engine::doc::actions::{Action, FrameRef, FrameScript, KINDS, Language, Property, Seg, SourceScript, Target};
 use anicraft_engine::doc::{Document, ElementKind, LayerId, LayerKind, SymbolId, SymbolKind, Timeline};
 use serde_json::{Value, json};
@@ -168,13 +169,29 @@ fn is_kept(k: &anicraft_engine::doc::Keyframe) -> bool {
     matches!(k.script, Some(FrameScript::Source(_)))
 }
 
-/// The right side: the location label and the code, or what the keyframe runs instead when it
-/// holds an action list or a plug-in entry (changed in Properties).
+/// The right side: the tab strip, the location label and the code, or what the keyframe runs
+/// instead when it holds an action list or a plug-in entry (changed in Properties).
 fn editor_side(app: &mut App, ui: &mut egui::Ui) {
     // Where Enter in the tree and Alt+F9 move the keyboard: set again when the code is drawn.
     app.script_nav.editor = None;
     let doc = app.s.doc.clone();
-    let Some(t) = frame_target(app, ui, &doc) else {
+    let active = active_pin(app);
+    tab_strip(app, ui, &doc, active.as_ref());
+    let (target, pinned) = match &active {
+        Some(pin) => {
+            ui.label(text(Type::Heading, pin_label(&doc, pin)));
+            match pinned_target(&doc, pin) {
+                Ok(t) => (Some(t), true),
+                Err(reason) => {
+                    ui.label(text(Type::Body, reason).color(T.error));
+                    (None, true)
+                }
+            }
+        }
+        None => (frame_target(app, ui, &doc), false),
+    };
+    pin_row(app, ui, pinned, target.is_some());
+    let Some(t) = target else {
         app.script_nav.caret = None;
         app.script_nav.pending_caret = None;
         return;
@@ -182,16 +199,154 @@ fn editor_side(app: &mut App, ui: &mut egui::Ui) {
     let source = t.script.as_ref().and_then(FrameScript::source).cloned();
     if !t.runs {
         // Graphics, buttons and guides never run frame scripts; a kept one is still shown.
-        ui.label(text(Type::Caption, tr!("Frames here don't run (graphic and button timelines, guide layers); the script is kept with the document.")));
+        ui.label(text(
+            Type::Caption,
+            tr!("Frames here don't run (graphic and button timelines, guide layers); the script is kept with the document."),
+        ));
     }
     match holds(app, &t) {
-        Holds::Script => script_view(app, ui, &t, source.as_ref()),
+        Holds::Script => script_view(app, ui, &t, source.as_ref(), pinned),
         kind => {
             app.script_nav.caret = None;
             app.script_nav.pending_caret = None;
             not_code(ui, &t, kind);
         }
     }
+}
+
+/// The pinned script in front, if it is still one of the pins.
+fn active_pin(app: &App) -> Option<ScriptPin> {
+    let active = app.s.script_pin_active.as_ref()?;
+    app.s.script_pins.iter().find(|p| p.same_place(active)).cloned()
+}
+
+/// Where a pinned script lives, for its tab and label: the scene or symbol, the layer and the
+/// keyframe's frame, so two scripts at the same layer and frame of different timelines differ.
+fn pin_label(doc: &Document, pin: &ScriptPin) -> String {
+    let (owner, layer) = match pin.symbol {
+        Some(id) => match doc.symbol(id) {
+            Some(sym) => (sym.name.clone(), sym.timeline.layer(pin.layer).map(|l| l.name.clone())),
+            None => (pin.owner_name.clone(), None),
+        },
+        None => match doc.scenes.get(pin.scene) {
+            Some(sc) => (sc.name.clone(), sc.timeline.layer(pin.layer).map(|l| l.name.clone())),
+            None => (pin.owner_name.clone(), None),
+        },
+    };
+    let layer = layer.unwrap_or_else(|| pin.layer_name.clone());
+    tr!("{owner} › {layer}:{frame}", owner = owner.as_str(), layer = layer.as_str(), frame = pin.frame + 1)
+}
+
+/// The tabs above the editor: the leading view that follows the selection, then each pinned
+/// script in the order it was pinned. A pinned tab keeps its script however the selection moves.
+fn tab_strip(app: &mut App, ui: &mut egui::Ui, doc: &Document, active: Option<&ScriptPin>) {
+    ui.horizontal_wrapped(|ui| {
+        let following = tr!("Following frame");
+        let response = ui.selectable_label(active.is_none(), following);
+        control(ui, &response, egui::Role::Tab, following, Some(active.is_none()));
+        ui.ctx().accesskit_node_builder(response.id, |n| n.set_selected(active.is_none()));
+        if response.clicked() {
+            app.s.script_pin_active = None;
+        }
+        for pin in app.s.script_pins.clone() {
+            let label = pin_label(doc, &pin);
+            let on = active.is_some_and(|a| a.same_place(&pin));
+            let tab = ui
+                .push_id(("script_pin_tab", pin.scene, pin.symbol.map(|id| id.0), pin.layer.0, pin.frame), |ui| {
+                    ui.selectable_label(on, label.clone())
+                })
+                .inner;
+            control(ui, &tab, egui::Role::Tab, &label, Some(on));
+            ui.ctx().accesskit_node_builder(tab.id, |n| n.set_selected(on));
+            if tab.clicked() {
+                app.s.script_pin_active = Some(pin.clone());
+            }
+            let close = tr!("Unpin “{label}”", label = label.as_str());
+            let r = ui.small_button(tr!("Unpin")).named(&close);
+            if r.clicked() {
+                let had = pin.clone();
+                if let Some(v) = app.run("script.unpin", pin.params()) {
+                    let label = pin_label(&app.s.doc, &had);
+                    if v["unpinned"].as_bool() == Some(true) {
+                        app.status_ok(tr!("Unpinned {label}", label = label));
+                    } else {
+                        app.status_ok(tr!("That script isn't pinned"));
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// The pin button (pressed while a pinned tab is in front) and Unpin All while any script is
+/// pinned. Pinning the current script opens a tab; pressing Pin on a pinned tab closes it.
+fn pin_row(app: &mut App, ui: &mut egui::Ui, pinned: bool, can_pin: bool) {
+    ui.horizontal(|ui| {
+        let name = tr!("Pin");
+        let hint =
+            if pinned { tr!("Unpin this script and close its tab") } else { tr!("Pin this script so it stays open while the selection moves") };
+        let response = ui.add_enabled_ui(pinned || can_pin, |ui| ui.selectable_label(pinned, name).on_hover_text(hint)).inner;
+        control(ui, &response, egui::Role::Button, name, Some(pinned));
+        ui.ctx().accesskit_node_builder(response.id, |n| n.set_toggled(pinned.into()));
+        if response.clicked() {
+            if pinned {
+                let label = active_pin(app).map(|p| pin_label(&app.s.doc, &p));
+                if let Some(v) = app.run("script.unpin", json!({}))
+                    && let Some(label) = label.filter(|_| v["unpinned"].as_bool() == Some(true))
+                {
+                    app.status_ok(tr!("Unpinned {label}", label = label));
+                }
+            } else if let Some(v) = app.run("script.pin", json!({}))
+                && let Some(pin) = app.s.script_pin_active.clone()
+            {
+                let label = pin_label(&app.s.doc, &pin);
+                app.status_ok(if v["already_pinned"].as_bool() == Some(true) {
+                    tr!("Showing pinned {label}", label = label)
+                } else {
+                    tr!("Pinned {label}", label = label)
+                });
+            }
+        }
+        if !app.s.script_pins.is_empty() {
+            let name = tr!("Unpin All");
+            if ui.small_button(name).named(name).on_hover_text(tr!("Close every pinned script's tab")).clicked()
+                && let Some(v) = app.run("script.unpin_all", json!({}))
+            {
+                let n = v["unpinned"].as_u64().unwrap_or(0);
+                let message: String =
+                    if n == 0 { tr!("No scripts were pinned").to_string() } else { trn!("Unpinned {n} script", "Unpinned {n} scripts", n) };
+                app.status_ok(message);
+            }
+        }
+    });
+}
+
+/// A pinned script's keyframe as the panel shows it, or why it can't be shown any more (its
+/// scene, symbol, layer or keyframe was deleted): a clear message, never a panic.
+fn pinned_target(doc: &Document, pin: &ScriptPin) -> std::result::Result<FrameTarget, String> {
+    let (tl, main, kind) = match pin.symbol {
+        Some(id) => {
+            let sym = doc.symbol(id).ok_or_else(|| tr!("The symbol this script was in is gone.").to_string())?;
+            (&sym.timeline, false, Some(sym.kind))
+        }
+        None => {
+            let scene = doc.scenes.get(pin.scene).ok_or_else(|| tr!("The scene this script was in is gone.").to_string())?;
+            (&scene.timeline, true, None)
+        }
+    };
+    let layer = tl.layer(pin.layer).ok_or_else(|| tr!("The layer this script was on is gone.").to_string())?;
+    if layer.kind == LayerKind::Folder {
+        return Err(tr!("This script was on a folder layer, which keeps no frames.").to_string());
+    }
+    let k = layer.keyframe_at(pin.frame).ok_or_else(|| tr!("The keyframe this script was on is gone.").to_string())?;
+    let in_clip = pin.symbol.is_none_or(|_| kind == Some(SymbolKind::MovieClip));
+    let runs = in_clip && layer.kind != LayerKind::Guide;
+    let mut base = json!({"layer": layer.id.0, "frame": k.start});
+    match pin.symbol {
+        Some(id) => base["symbol"] = json!(id.0),
+        None => base["scene"] = json!(pin.scene),
+    }
+    Ok(FrameTarget { base, script: k.script.clone(), timeline: tl.clone(), main, runs, at: (pin.symbol, layer.id, k.start) })
 }
 
 /// What a keyframe holds, as the panel and Properties show it: an action list opened on it but
@@ -323,11 +478,17 @@ pub(crate) fn shown_script(src: Option<&SourceScript>) -> String {
 /// The script's text in the code editor, which takes the room under the status; under it, the
 /// line and column of the caret. Typing edits the document live (`script.set`, one undo step
 /// per burst of typing). A keyframe with no script shows it empty.
-fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&SourceScript>) {
+fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&SourceScript>, pinned: bool) {
     // The text, with line endings shown as typed (a file's CR LF reads as one break).
     let shown = shown_script(src);
     let mut edited = shown.clone();
-    let editor_id = ui.make_persistent_id("act_script_editor");
+    // Each view keeps its own editor id, so egui keeps its caret and scroll there while another
+    // tab is in front; switching back puts the caret where it was left.
+    let editor_id = if pinned {
+        ui.make_persistent_id(("act_script_editor_pin", t.base.get("symbol").and_then(Value::as_u64), t.base.get("scene").and_then(Value::as_u64), t.at.1.0, t.at.2))
+    } else {
+        ui.make_persistent_id("act_script_editor")
+    };
     app.script_nav.editor = Some(editor_id);
     // A path inserted last frame, or the window closing, puts the caret back here before the
     // editor reads its state.

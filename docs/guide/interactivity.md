@@ -183,6 +183,23 @@ from the CLI and MCP.
 
 Above the code, **Insert Instance Path** opens a window of the named movie clips and buttons this timeline can reach, including instances nested inside a named movie clip. **Relative** is a path from this timeline, such as `ball_mc.wheel_mc`. **Absolute** starts at the main timeline, such as `root.ball_mc.wheel_mc`. Click a row, or press **Enter**, and that path is written at the caret. A selection is replaced. It is one undo step. The arrow keys move through the list, and **Esc** closes the window and returns to the editor. On a keyframe that has no script yet, inserting a path keeps one, the same as typing the first line. `script.insert_instance_path` lists the same tree for scripts and assistants; writing the text is `script.set`.
 
+### Keeping scripts open
+
+Above the editor, the first tab, **Following frame**, always shows the script at the timeline's
+selection. Press **Pin** (**Ctrl+Shift+=**) to keep the current script open: it gets a tab of its
+own, named with the scene or symbol, layer and frame it lives in, and it stays on that keyframe
+while you move the playhead, pick another layer, or enter and leave a symbol. Pin several to work
+between them; pinning a script that is already pinned brings its tab forward instead of adding a
+second one. Each tab keeps its own caret and scroll, so going back to a tab puts you where you
+were typing.
+
+Press **Unpin** on a tab, or **Pin** while its tab is in front, to close it; **Unpin All** closes
+every pinned tab (**Ctrl+Shift+-** unpins the one in front). Edits in a pinned tab save to that
+tab's keyframe, not to the frame selected on the timeline. If a pinned script's keyframe, layer,
+scene or symbol is deleted, the tab says so and can be closed; if the keyframe is changed to an
+action list or a plug-in entry, the tab shows what it runs instead of code. Pinning is view state:
+it is not saved in the document and is not an undo step.
+
 ```actionscript
 stop();
 var score:int = 0;

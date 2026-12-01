@@ -105,7 +105,7 @@ pub use anicraft_svg as svg;
 /// Whether a path is an Animate document (`.fla`, `.xfl`, or an XFL folder) that `file.open`
 /// imports.
 pub use cmds_file::{Import, import_package, is_animate};
-pub use cmds_script::{NamedInstance, editing_path, named_instances};
+pub use cmds_script::{NamedInstance, ScriptPin, editing_path, named_instances};
 pub use cmds_modify::{Item as SelectedItem, transform_origins};
 
 #[derive(Debug, thiserror::Error)]
@@ -502,6 +502,10 @@ pub struct Session {
     /// session, not the document: they survive New and Open. The desktop app keeps them in its
     /// preferences.
     pub recent: cmds_recent::RecentFiles,
+    /// Scripts kept open as tabs in the Actions panel (view state: not saved, not undone).
+    pub script_pins: Vec<cmds_script::ScriptPin>,
+    /// The pinned script in front, if any; `None` for the view that follows the selection.
+    pub script_pin_active: Option<cmds_script::ScriptPin>,
     /// The user's own brush presets (ADR 0068). Like recent files they belong to the session
     /// and survive New and Open; the desktop app keeps them in its preferences.
     pub brushes: brush_library::BrushLibrary,
@@ -640,6 +644,8 @@ impl Session {
             staged_stroke: None,
             published: std::collections::BTreeSet::new(),
             recent: cmds_recent::RecentFiles::default(),
+            script_pins: Vec::new(),
+            script_pin_active: None,
             brushes: brush_library::BrushLibrary::default(),
             filter_presets: filter_library::FilterLibrary::default(),
             filter_clipboard: None,
