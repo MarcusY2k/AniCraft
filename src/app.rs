@@ -5266,6 +5266,10 @@ impl App {
             && (!stage::is_move_drag(self.drag) || self.tool != self.last_tool || self.playing || self.s.scene != g.scene || self.s.frame != g.frame)
         {
             if self.tool != self.last_tool && stage::is_move_drag(self.drag) {
+                // As a release would: moved raw shapes float over what they landed on.
+                if matches!(self.drag, Drag::Move { .. } | Drag::SnapMove { .. }) {
+                    self.drop_raw();
+                }
                 self.s.end_gesture();
                 self.drag = Drag::None;
                 self.snap_ring = None;
