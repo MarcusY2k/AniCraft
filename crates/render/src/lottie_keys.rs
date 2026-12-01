@@ -331,12 +331,12 @@ pub(crate) fn fit(s: &Series<'_>, eases: &Eases) -> (Vec<Key>, bool) {
     let mut stepped = false;
     let mut steps_in_row = 0;
     let mut a = 0usize;
-    let rounded = |i: usize| -> Vec<f64> { s.values.get(i).map(|v| v.iter().map(|x| r3(*x)).collect()).unwrap_or_default() };
     while a + 1 < n {
         let Some(va) = s.values.get(a) else { break };
-        // How long the value stays where it is.
+        let ra: Vec<f64> = va.iter().map(|x| r3(*x)).collect();
+        // How long the rounded held value stays within tolerance of the sampled values.
         let mut hold_end = a;
-        while hold_end + 1 < n && s.values.get(hold_end + 1).is_some_and(|v| s.close(va, v)) {
+        while hold_end + 1 < n && s.values.get(hold_end + 1).is_some_and(|v| s.close(&ra, v)) {
             hold_end += 1;
         }
         // Where the value stops matching `va` to full precision: a slow-starting ease
@@ -370,7 +370,7 @@ pub(crate) fn fit(s: &Series<'_>, eases: &Eases) -> (Vec<Key>, bool) {
                 a = b;
             }
             None => {
-                keys.push(Key { t: f64::from(s.first) + a as f64, s: rounded(a), out: Out::Hold });
+                keys.push(Key { t: f64::from(s.first) + a as f64, s: ra, out: Out::Hold });
                 if exact_hold > a && exact_hold < hold_end {
                     steps_in_row = 0;
                     a = exact_hold;
@@ -534,6 +534,17 @@ mod tests {
             assert!(!stepped, "{e:?}: {keys:?}");
             assert!(keys.len() <= 4, "{e:?}: expected <= 4 keys, got {}: {keys:?}", keys.len());
             check(&keys, &v, 2e-3);
+        }
+    }
+
+    #[test]
+    fn hold_validates_rounded_value_within_tolerance() {
+        let v: Vec<Vec<f64>> = [140.00049995, 140.00050005, 139.99823, 139.99823, 139.0].into_iter().map(|x| vec![x]).collect();
+        let s = Series { first: 0, values: &v, tol: 2e-3 };
+        let (keys, _) = fit(&s, &Eases::none());
+        for (f, want) in v.iter().enumerate() {
+            let got = value_at(&keys, f as f64).unwrap();
+            assert!(s.close(&got, want), "frame {f}: {got:?} vs {want:?} with {keys:?}");
         }
     }
 
