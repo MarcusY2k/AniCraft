@@ -1891,7 +1891,10 @@ fn pieces_hint(app: &mut App) {
     }
     app.status_ok(tr!("Selected one piece: a fill and its outline, and lines that meet, are separate pieces. Double-click to select the pieces joined to it"));
     app.prefs.pieces_hint_shown = true;
-    app.save_prefs();
+    // A failed save shows its error in place of the hint: a later click may say it again.
+    if !app.save_prefs() {
+        app.prefs.pieces_hint_shown = false;
+    }
 }
 
 /// The end of a drag that bent an edge or moved raw points or handles: what it changed merges
