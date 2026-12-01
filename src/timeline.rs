@@ -1580,7 +1580,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 actions_btn = actions_btn.shortcut_text(key);
             }
             if ui.add(actions_btn).clicked() {
-                crate::actions_panel::open(app, crate::actions_panel::Tab::Frame);
+                crate::actions_panel::open(app);
                 ui.close();
             }
         });
