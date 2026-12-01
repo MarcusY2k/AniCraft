@@ -420,7 +420,7 @@ fn build<T: cpal::SizedSample + cpal::FromSample<f32>>(device: &cpal::Device, co
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use anicraft_engine::Session;
     use std::cell::Cell;
@@ -431,11 +431,11 @@ mod tests {
 
     /// A fake device: the test says when time passes and pulls the buffers itself.
     #[derive(Clone, Default)]
-    struct Fake {
+    pub(crate) struct Fake {
         time: Rc<Cell<f64>>,
         /// Refuse to open (no device).
         refuse: Rc<Cell<bool>>,
-        opened: Rc<Cell<u32>>,
+        pub(crate) opened: Rc<Cell<u32>>,
         rate: Rc<Cell<u32>>,
         shared: Rc<std::cell::RefCell<Option<Opened>>>,
     }
@@ -455,11 +455,11 @@ mod tests {
     }
 
     impl Fake {
-        fn new(rate: u32) -> Fake {
+        pub(crate) fn new(rate: u32) -> Fake {
             Fake { rate: Rc::new(Cell::new(rate)), ..Fake::default() }
         }
         /// The device's callback: one buffer of `frames` stereo frames, `latency` frames deep.
-        fn pull(&self, frames: usize, latency: u64) -> Vec<f32> {
+        pub(crate) fn pull(&self, frames: usize, latency: u64) -> Vec<f32> {
             let mut buf = vec![0.0; frames * 2];
             if let Some((shared, _)) = &*self.shared.borrow() {
                 let mut s = shared.lock().unwrap();

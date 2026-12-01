@@ -716,6 +716,9 @@ pub struct App {
     pub sound: crate::sound::SoundOut,
     /// Playback follows the sound's clock (the movie has sounds and the device plays them).
     audio_clock: bool,
+    /// Document state last checked while playing on the wall clock, so adding a sound mid-play
+    /// switches to the audio clock without rescanning every frame.
+    sound_state: Option<anicraft_engine::StateId>,
     /// The scene, editing scope and frame last heard, so a moved playhead plays a snippet (scrubbing).
     pub(crate) heard: Option<(usize, anicraft_engine::editing::SoundScope, u32)>,
     /// The panel Ctrl+F6 last moved focus to (where the next press continues from).
@@ -1038,6 +1041,7 @@ impl App {
             recovery,
             sound: crate::sound::SoundOut::new(),
             audio_clock: false,
+            sound_state: None,
             heard: None,
             last_panel: None,
             stage_nav: Default::default(),
@@ -4477,9 +4481,14 @@ impl App {
     /// Starts the sound from the playhead, or stops it; the playhead follows the sound's clock
     /// while it plays.
     fn start_sound(&mut self) {
+        let here = (self.s.scene, self.s.sound_scope(), self.s.frame);
+        if self.playing && self.shot.is_none() && self.heard.is_some_and(|(sc, sp, _)| sc != here.0 || sp != here.1) {
+            self.sound.stop_timeline();
+        }
         self.audio_clock = self.playing && self.shot.is_none() && self.sound.play(&self.s, self.s.sound_frame());
+        self.sound_state = Some(self.s.state);
         if self.playing {
-            self.heard = Some((self.s.scene, self.s.sound_scope(), self.s.frame));
+            self.heard = Some(here);
         } else {
             self.sound.stop();
         }
@@ -4535,6 +4544,13 @@ impl App {
             // Another scene or edited symbol: playback carries on with its own sounds.
             self.sound.stop();
             self.start_sound();
+        } else if !self.audio_clock && self.shot.is_none() && self.sound_state != Some(self.s.state) {
+            // A document edit while playing silently (e.g. placing a sound in a silent symbol):
+            // switch to the audio clock if the scope now has sound.
+            self.sound_state = Some(self.s.state);
+            if self.s.has_sounds_in_scope() {
+                self.start_sound();
+            }
         }
         let n = self.s.frame_count();
         if self.audio_clock {
@@ -4566,6 +4582,7 @@ impl App {
             // The device went away: carry on silently on the wall clock (said once; the
             // next play opens the device again).
             self.audio_clock = false;
+            self.sound_state = Some(self.s.state);
             self.play_acc = 0.0;
             self.sound.check();
             if let Some(e) = self.sound.error.take() {
@@ -5766,5 +5783,120 @@ mod file_dialog_tests {
         frame(&mut app);
         assert_eq!(app.s.path.as_deref(), Some(other.as_path()), "it opens once the question is answered");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod playback_sound_tests {
+    use super::*;
+    use crate::sound::{SoundOut, tests::Fake};
+    use std::sync::Arc;
+
+    fn import_tone(app: &mut App, tag: &str, rate: u32, frames: usize, amp: f32) -> u64 {
+        let wav = anicraft_audio::wav::encode(rate, 1, &vec![amp; frames], anicraft_audio::wav::Bits::Int16);
+        let dir = std::env::temp_dir().join(format!("anicraft-app-sound-{tag}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        std::fs::write(&path, wav).unwrap();
+        let id = app.run("file.import_to_library", json!({"path": path.display().to_string()})).unwrap()["sound"].as_u64().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        id
+    }
+
+    fn app_with_fake_sound(rate: u32) -> (egui::Context, App, Fake) {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, Session::default(), Some(PathBuf::from("unused.png")));
+        let fake = Fake::new(rate);
+        app.shot = None;
+        app.sound = SoundOut::with_output(Box::new(fake.clone()));
+        (ctx, app, fake)
+    }
+
+    fn tick(ctx: &egui::Context, app: &mut App) {
+        ctx.run_ui(egui::RawInput::default(), |_| app.tick_playback(ctx)).textures_delta.clear();
+    }
+
+    /// A scene event sound still playing out after playback finishes must be silenced when the user
+    /// opens a silent symbol and presses Enter before the next sound upkeep, while a Library
+    /// preview protected by `stop_timeline` keeps playing.
+    #[test]
+    fn starting_playback_in_silent_symbol_stops_lingering_scene_event_sound() {
+        let (ctx, mut app, fake) = app_with_fake_sound(48_000);
+        app.run("doc.set_stage", json!({"fps": 24.0}));
+        let snd = import_tone(&mut app, "lingering", 48_000, 96_000, 0.25);
+        app.run("sound.place", json!({"sound": snd, "frame": 0, "sync": "event"}));
+        app.run("timeline.insert_frame", json!({"frame": 5}));
+        app.run("layer.new", json!({"name": "art"}));
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 40, "h": 40}));
+        let silent = app.run("modify.convert_to_symbol", json!({"name": "Silent", "kind": "graphic"})).unwrap()["symbol"].as_u64().unwrap();
+
+        // Play the scene past its last frame so playback stops while the event sound plays out.
+        app.looping = false;
+        app.toggle_play();
+        assert!(app.audio_clock);
+        fake.pull(14_000, 0);
+        fake.pull(1024, 0);
+        tick(&ctx, &mut app);
+        assert!(!app.playing, "playback stopped at the end of the scene");
+        assert!(app.sound.is_sounding(), "scene event sound is still playing out");
+
+        // Open the silent symbol and press Enter before scrub_sound / tick_playback runs.
+        app.run("symbol.edit", json!({"symbol": silent}));
+        app.toggle_play();
+        assert!(app.playing && !app.audio_clock, "silent symbol runs on wall clock");
+        fake.pull(2048, 0);
+        let after = fake.pull(2048, 0);
+        assert!(!app.sound.is_sounding(), "lingering scene event sound was stopped on scope switch");
+        assert!(after.iter().all(|&x| x == 0.0), "no scene sound bleeds into silent symbol");
+
+        // Preview protection: switching into a silent symbol and pressing Enter must not cut a
+        // Library preview.
+        app.toggle_play();
+        app.run("symbol.exit", json!({}));
+        app.scrub_sound();
+        let pcm = Arc::new(anicraft_audio::Pcm::new(48_000, 1, vec![0.4; 48_000]).unwrap());
+        app.sound.preview(pcm);
+        assert!(app.sound.is_sounding());
+        app.run("symbol.edit", json!({"symbol": silent}));
+        app.toggle_play();
+        fake.pull(2048, 0);
+        let preview_buf = fake.pull(2048, 0);
+        assert!(app.sound.is_sounding(), "Library preview stays protected by stop_timeline");
+        assert!(preview_buf.iter().any(|&x| x.abs() > 0.1), "Library preview remains audible");
+    }
+
+    /// Starting playback inside a silent symbol uses the wall clock; non-sound edits keep it
+    /// silent on the wall clock, while placing a stream sound mid-playback switches to the audio
+    /// clock so the new sound is heard without restarting playback.
+    #[test]
+    fn placing_sound_during_silent_symbol_playback_switches_to_audio_clock() {
+        let (ctx, mut app, fake) = app_with_fake_sound(48_000);
+        app.run("doc.set_stage", json!({"fps": 24.0}));
+        let snd = import_tone(&mut app, "midplay", 48_000, 48_000, 0.5);
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 40, "h": 40}));
+        let sym = app.run("modify.convert_to_symbol", json!({"name": "Sym", "kind": "graphic"})).unwrap()["symbol"].as_u64().unwrap();
+        app.run("symbol.edit", json!({"symbol": sym}));
+        app.run("timeline.insert_frame", json!({"frame": 23}));
+
+        // Start playback in the silent symbol: stays on the wall clock without opening audio.
+        app.toggle_play();
+        tick(&ctx, &mut app);
+        assert!(app.playing && !app.audio_clock, "silent symbol starts on the wall clock");
+        assert_eq!(fake.opened.get(), 0, "silent symbol does not open the audio device");
+
+        // A non-sound edit keeps the silent symbol on the wall clock.
+        app.run("draw.rect", json!({"x": 60, "y": 0, "w": 20, "h": 20}));
+        tick(&ctx, &mut app);
+        assert!(app.playing && !app.audio_clock, "non-sound edit keeps wall clock");
+        assert_eq!(fake.opened.get(), 0, "still silent: audio device not opened");
+
+        // Placing a stream sound mid-playback switches to the audio clock and plays immediately.
+        app.run("sound.place", json!({"sound": snd, "frame": 0, "sync": "stream", "extend": true}));
+        tick(&ctx, &mut app);
+        assert!(app.playing && app.audio_clock, "placing a sound mid-play switches to the audio clock");
+        assert!(app.sound.is_playing(), "sound player started without restarting playback");
+        let buf = fake.pull(2048, 0);
+        assert!(buf.iter().any(|&x| x.abs() > 0.2), "newly placed stream sound is heard mid-playback");
     }
 }
