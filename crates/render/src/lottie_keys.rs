@@ -331,14 +331,25 @@ pub(crate) fn fit(s: &Series<'_>, eases: &Eases) -> (Vec<Key>, bool) {
     let mut stepped = false;
     let mut steps_in_row = 0;
     let mut a = 0usize;
+    // The last hold scanned: its rounded value and the frame it held to.
+    let mut held: Option<(Vec<f64>, usize)> = None;
     while a + 1 < n {
         let Some(va) = s.values.get(a) else { break };
         let ra: Vec<f64> = va.iter().map(|x| r3(*x)).collect();
-        // How long the rounded held value stays within tolerance of the sampled values.
-        let mut hold_end = a;
-        while hold_end + 1 < n && s.values.get(hold_end + 1).is_some_and(|v| s.close(&ra, v)) {
-            hold_end += 1;
-        }
+        // How long the rounded held value stays within tolerance of the sampled values. A
+        // restart inside a hold of the same rounded value ends where that hold ended, so a
+        // long, slowly drifting hold is scanned once rather than once per restart.
+        let hold_end = match &held {
+            Some((r, e)) if *r == ra && *e > a => *e,
+            _ => {
+                let mut e = a;
+                while e + 1 < n && s.values.get(e + 1).is_some_and(|v| s.close(&ra, v)) {
+                    e += 1;
+                }
+                e
+            }
+        };
+        held = Some((ra.clone(), hold_end));
         // Where the value stops matching `va` to full precision: a slow-starting ease
         // (QuadIn, CubicIn, BackIn) after a hold can still lie within `tol` on its first
         // frame, so jumping straight to `hold_end` would skip the ease's start frame.
