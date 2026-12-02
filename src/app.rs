@@ -4541,8 +4541,9 @@ impl App {
         }
         let scope = self.s.sound_scope();
         if self.heard.is_some_and(|(sc, sp, _)| sc != self.s.scene || sp != scope) {
-            // Another scene or edited symbol: playback carries on with its own sounds.
-            self.sound.stop();
+            // Another scene or edited symbol: playback carries on with its own sounds (a
+            // Library preview keeps playing if the new timeline is silent).
+            self.sound.stop_timeline();
             self.start_sound();
         } else if !self.audio_clock && self.shot.is_none() && self.sound_state != Some(self.s.state) {
             // A document edit while playing silently (e.g. placing a sound in a silent symbol):
@@ -5864,6 +5865,32 @@ mod playback_sound_tests {
         let preview_buf = fake.pull(2048, 0);
         assert!(app.sound.is_sounding(), "Library preview stays protected by stop_timeline");
         assert!(preview_buf.iter().any(|&x| x.abs() > 0.1), "Library preview remains audible");
+    }
+
+    /// Leaving a silent symbol for a silent scene while playing on the wall clock must not cut a
+    /// Library preview: the scope switch silences only timeline sound.
+    #[test]
+    fn leaving_a_silent_symbol_while_playing_keeps_a_library_preview() {
+        let (ctx, mut app, fake) = app_with_fake_sound(48_000);
+        app.run("doc.set_stage", json!({"fps": 24.0}));
+        app.run("draw.rect", json!({"x": 0, "y": 0, "w": 40, "h": 40}));
+        let silent = app.run("modify.convert_to_symbol", json!({"name": "Silent", "kind": "graphic"})).unwrap()["symbol"].as_u64().unwrap();
+        app.run("timeline.insert_frame", json!({"frame": 5}));
+        app.run("symbol.edit", json!({"symbol": silent}));
+        app.looping = true;
+        app.toggle_play();
+        assert!(app.playing && !app.audio_clock, "silent symbol runs on wall clock");
+        tick(&ctx, &mut app);
+
+        let pcm = Arc::new(anicraft_audio::Pcm::new(48_000, 1, vec![0.4; 48_000]).unwrap());
+        app.sound.preview(pcm);
+        app.run("symbol.exit", json!({}));
+        tick(&ctx, &mut app);
+        assert!(app.playing, "playback carries on in the scene");
+        fake.pull(2048, 0);
+        let after = fake.pull(2048, 0);
+        assert!(app.sound.is_sounding(), "the Library preview survives the scope switch");
+        assert!(after.iter().any(|&x| x.abs() > 0.1), "the Library preview is still heard");
     }
 
     /// Starting playback inside a silent symbol uses the wall clock; non-sound edits keep it
