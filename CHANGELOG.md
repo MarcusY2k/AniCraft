@@ -73,6 +73,12 @@
     artwork on a frame that isn't a keyframe first makes a keyframe there, as F6 does, so earlier
     frames stay as they were. One undo step; off by default (`timeline.toggle_auto_keyframe`).
     Past a layer's last keyframe the new keyframe starts blank, as without the toggle.
+* **Opening Lottie animations** (backlog P-062, ADR 0146; a user request). **File › Open…**
+  opens a Lottie `.json` or dotLottie `.lottie` file as a new, unsaved document (`file.open`):
+  layers in their order with their names and the frames they show, shapes with their fills,
+  strokes and gradients, precompositions as graphic symbols, and layers that move as motion
+  tweens that keep each key's ease and holds. What doesn't come across yet (animated paths,
+  mattes, images, text, trim paths and other modifiers, expressions) is named in the report.
 * **AI agents in the open window** (#818). With the ArtCraft Launcher's AI agents switch on, an
   agent such as Claude edits the AniCraft window you have open, through plain
   `anicraft-cli mcp`, with no port or token to set up; while AniCraft is closed it starts it,
