@@ -549,7 +549,7 @@ fn drags_window(ui: &mut egui::Ui) {
     ui.style_mut().interaction.selectable_labels = false;
     let drag = ui.interact(ui.max_rect(), ui.scope_id().with("window_drag"), Sense::DRAG);
     // A surface, not a button, for screen readers.
-    drag.widget_info(|| egui::WidgetInfo::labeled(Role::Window, true, tr!("Status bar")));
+    drag.widget_info(|| egui::WidgetInfo::labeled(Role::Group, true, tr!("Status bar")));
     if drag.drag_started() {
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
     }
