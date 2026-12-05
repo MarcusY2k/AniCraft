@@ -108,6 +108,10 @@
 * **Selected and IME composition text is readable in every theme** (#765, reported by JoeBut):
   highlighted text and Input Method Editor preedit characters in text fields now use the
   palette's main text colour over the selection highlight instead of the accent colour.
+* **Lottie export keeps slow-starting eases after a hold as Bézier keys** (#757, reported by
+  henok-ts): when a held property starts moving gently with a slow-starting ease (such as Quad In,
+  Cubic In or Back In), Lottie export no longer swallows the ease's first frame into the hold and
+  breaks the motion into extra keys.
 
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
