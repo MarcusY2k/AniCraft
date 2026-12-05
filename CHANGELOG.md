@@ -138,6 +138,9 @@
   selection stipple and Free Transform handles while the button is held. Symbol instances and
   groups show a small unfilled circle at their transformation point while moving; scale, rotate
   and skew handle drags keep their box.
+* **Undo and Redo buttons on the timeline** (#369, backlog P-050): the timeline's bottom bar now
+  has **Undo** and **Redo** icon buttons at the left of the frame scrollbar, named for the step
+  they will undo or redo (with their shortcut) and dimmed when there is nothing to undo or redo.
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:
