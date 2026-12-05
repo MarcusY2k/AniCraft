@@ -1161,3 +1161,25 @@ fn script_format_never_changes_what_a_script_does() {
     // The check has something to check: scripts that compile, some laid out again, some refused.
     assert!(compiled > LAYOUT_SENSITIVE.len() / 2 && formatted > 0 && refused > 0, "compiled {compiled}, formatted {formatted}, refused {refused}");
 }
+
+#[test]
+fn finding_and_indenting_a_huge_script_takes_one_pass() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    // One long line full of matches, then many short lines: both once cost the square of the size.
+    let long_line = "a".repeat(200_000);
+    let many_lines = "a;\n".repeat(60_000);
+    s.execute("script.set", &json!({"layer": layer, "frame": 0, "text": format!("{long_line}\n{many_lines}é a")})).unwrap();
+    let t0 = std::time::Instant::now();
+    let v = s.execute("script.find", &json!({"text": "a"})).unwrap();
+    let hits = v["matches"].as_array().unwrap();
+    assert_eq!(v["more"], true, "the list stops at the cap and says so");
+    assert!(hits.len() <= crate::find::MAX_HITS);
+    assert!(hits.iter().all(|h| h["line_text"].as_str().unwrap().chars().count() <= 240), "a long line is shortened in each hit");
+    // The last script line, after a two-byte character: line and column are in characters.
+    let v = s.execute("script.find", &json!({"text": "é a"})).unwrap();
+    assert_eq!((v["total"].as_u64(), v["matches"][0]["line"].as_u64(), v["matches"][0]["column"].as_u64()), (Some(1), Some(60_002), Some(1)), "{}", v["matches"][0]);
+    s.execute("script.indent", &json!({"layer": layer, "frame": 0})).unwrap();
+    assert!(kept(&s, 0, 0).unwrap().1.ends_with("    é a"));
+    assert!(t0.elapsed().as_secs() < 60, "took {:?}", t0.elapsed());
+}
