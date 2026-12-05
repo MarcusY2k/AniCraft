@@ -141,6 +141,9 @@
 * **Undo and Redo buttons on the timeline** (#369, backlog P-050): the timeline's bottom bar now
   has **Undo** and **Redo** icon buttons at the left of the frame scrollbar, named for the step
   they will undo or redo (with their shortcut) and dimmed when there is nothing to undo or redo.
+* **Auto Keyframe toggle on the timeline** (#766, requested by wcloudd): with it on, editing
+  artwork on a frame that isn't a keyframe first makes a keyframe there, as F6 does, so earlier
+  frames stay as they were. One undo step; off by default (`timeline.toggle_auto_keyframe`).
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:

@@ -44,9 +44,12 @@ fn playhead_target(frame: u32, frames: u32) -> u32 {
 }
 
 const FOOTER_H: f32 = 38.0;
-/// The bottom bar's Undo and Redo buttons at its left end: two `TARGET` buttons, their 2 pt gap
-/// and the 6 pt margin on each side.
-const UNDO_W: f32 = 2.0 * TARGET + 2.0 + 12.0;
+/// The bottom bar's Auto Keyframe toggle at its left end: a `TARGET` button after the 6 pt
+/// margin (with the 6 pt margin after it when it stands alone).
+const AUTO_KEY_W: f32 = TARGET + 6.0;
+/// The bottom bar's Undo and Redo buttons after the toggle: a 6 pt gap, two `TARGET` buttons,
+/// the 2 pt gaps beside and between them and the 6 pt margin at the end.
+const UNDO_W: f32 = 2.0 * TARGET + 4.0 + 12.0;
 /// The narrowest scroll track the bottom bar keeps beside Undo and Redo: the track's 10 pt insets
 /// and room for the `TARGET`-wide thumb to travel its own width.
 const MIN_TRACK_W: f32 = 2.0 * TARGET + 20.0;
@@ -1827,24 +1830,36 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let bar = Rect::from_min_max(pos2(grid.left(), body.bottom() - FOOTER_H), body.right_bottom());
     painter.rect_filled(bar, 0.0, T.panel_alt);
     painter.line_segment([bar.left_top(), bar.right_top()], Stroke::new(1.0, T.border));
-    // Undo and Redo at the bar's left end (when the frames column is wide enough for them beside
-    // Frame zoom), Frame zoom and Frame View at its right end; the scroll track takes the rest.
+    // At the bar's left end the Auto Keyframe toggle, then Undo and Redo; Frame zoom and Frame
+    // View at its right end; the scroll track takes the rest. In a narrow frames column Undo
+    // and Redo go first (the menu and the keys do them too), then the toggle, whose state
+    // stays in sight for as long as there is room.
     let zoom_area = Rect::from_min_max(pos2((bar.right() - ZOOM_W).max(bar.left()), bar.top()), bar.right_bottom());
-    let show_undo = zoom_area.left() - bar.left() >= UNDO_W + MIN_TRACK_W;
-    let bar = if show_undo {
-        let undo_area = Rect::from_min_max(bar.left_top(), pos2(bar.left() + UNDO_W, bar.bottom()));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(undo_area.shrink2(vec2(6.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    let room = zoom_area.left() - bar.left();
+    let (show_auto, show_undo) = (room >= AUTO_KEY_W + MIN_TRACK_W, room >= AUTO_KEY_W + UNDO_W + MIN_TRACK_W);
+    let left_w = if show_undo { AUTO_KEY_W + UNDO_W } else if show_auto { AUTO_KEY_W + 6.0 } else { 0.0 };
+    if show_auto {
+        let left_area = Rect::from_min_max(bar.left_top(), pos2(bar.left() + left_w, bar.bottom()));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(left_area.shrink2(vec2(6.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
         child.spacing_mut().item_spacing.x = 2.0;
-        for (id, icon, enabled) in [("edit.undo", Icon::Undo, app.s.can_undo()), ("edit.redo", Icon::Redo, app.s.can_redo())] {
-            let tip = a11y::with_key(&menus::cmd_label(app, id), app.keymap.primary(id));
-            if footer_button(&mut child, icon, &tip, enabled) {
-                app.invoke(id);
+        let auto_tip = a11y::with_key(tr!("Auto Keyframe"), app.keymap.primary("timeline.toggle_auto_keyframe"));
+        if icon_button_wide(&mut child, &auto_tip, Some(app.s.auto_keyframe), Icon::AutoKeyframe, TARGET)
+            .on_hover_text(tr!("Insert a keyframe automatically when editing artwork on a non-keyframe frame"))
+            .clicked()
+        {
+            app.invoke("timeline.toggle_auto_keyframe");
+        }
+        if show_undo {
+            child.add_space(6.0);
+            for (id, icon, enabled) in [("edit.undo", Icon::Undo, app.s.can_undo()), ("edit.redo", Icon::Redo, app.s.can_redo())] {
+                let tip = a11y::with_key(&menus::cmd_label(app, id), app.keymap.primary(id));
+                if footer_button(&mut child, icon, &tip, enabled) {
+                    app.invoke(id);
+                }
             }
         }
-        Rect::from_min_max(pos2(undo_area.right(), bar.top()), pos2(zoom_area.left(), bar.bottom()))
-    } else {
-        Rect::from_min_max(bar.left_top(), pos2(zoom_area.left(), bar.bottom()))
-    };
+    }
+    let bar = Rect::from_min_max(pos2(bar.left() + left_w, bar.top()), pos2(zoom_area.left(), bar.bottom()));
     let track = bar.shrink2(vec2(10.0, (FOOTER_H - 12.0) * 0.5));
     let content = (frames_total + 30).max(visible_cols) as f32;
     let frac = (visible_cols as f32 / content).clamp(0.05, 1.0);
