@@ -377,12 +377,12 @@ pub fn wait_for_failed_window() -> std::io::Result<Option<WindowBackend>> {
 #[cfg(not(target_arch = "wasm32"))]
 fn replacement_command(
     exe: &std::path::Path,
-    profile: &crate::launch_profile::Profile,
+    profile: &craft_nightly::Profile,
     failed: WindowBackend,
     files: &[PathBuf],
     shot: Option<(&std::path::Path, Option<u32>)>,
 ) -> std::process::Command {
-    use crate::launch_profile::{ROOT_ENV, VERSION};
+    use std::ffi::OsString;
     let backend = match failed {
         WindowBackend::Auto => "auto",
         WindowBackend::Vulkan => "vulkan",
@@ -390,25 +390,26 @@ fn replacement_command(
         WindowBackend::Metal => "metal",
         WindowBackend::OpenGl => "gl",
     };
-    let mut child = std::process::Command::new(exe);
-    child.env(REOPEN_PIPE, backend).env("ANICRAFT_STAGE_RENDERER", "cpu").env_remove(ROOT_ENV)
-        .stdin(std::process::Stdio::piped());
-    if let Some(root) = profile.root() {
-        if shot.is_some() {
-            // A Nightly screenshot can only have started through the existing wrapper form.
-            // Use that same grammar with the validated root, never both forms together.
-            child.env(ROOT_ENV, root);
-        } else {
-            child.args(["--launch-profile", VERSION, "--profile-root"]).arg(root);
-        }
-    }
+    // AniCraft's own arguments: the screenshot options, then every document after the delimiter.
+    let mut ours: Vec<OsString> = Vec::new();
     if let Some((path, width)) = shot {
-        child.arg("--screenshot").arg(path);
+        ours.push("--screenshot".into());
+        ours.push(path.into());
         if let Some(width) = width {
-            child.arg("--shot-width").arg(width.to_string());
+            ours.push("--shot-width".into());
+            ours.push(width.to_string().into());
         }
     }
-    child.arg("--").args(files);
+    ours.push("--".into());
+    ours.extend(files.iter().map(|f| f.clone().into_os_string()));
+    let mut child = std::process::Command::new(exe);
+    // The profile root goes on the command line, the form the Launcher uses; the wrapper's
+    // variable can't be combined with it.
+    child.env(REOPEN_PIPE, backend).env("ANICRAFT_STAGE_RENDERER", "cpu").env_remove(crate::launch_profile::ROOT_ENV).stdin(std::process::Stdio::piped());
+    match profile.root() {
+        Some(root) => child.args(craft_nightly::launch_arguments(root, &ours)),
+        None => child.args(ours),
+    };
     child
 }
 
@@ -545,14 +546,17 @@ pub fn give_up(why: &str) {
 mod tests {
     use super::*;
     use WindowBackend::*;
-    use crate::launch_profile::{self, Profile};
+    use crate::build_flavor::BuildFlavor;
+    use crate::launch_profile;
+    use craft_nightly::Profile;
     use std::ffi::OsString;
     use std::path::Path;
 
-    fn read_command(command: &std::process::Command) -> launch_profile::Launch {
-        let root = command.get_envs().find(|(key, _)| *key == launch_profile::ROOT_ENV)
-            .and_then(|(_, value)| value.map(OsString::from));
-        launch_profile::parse_startup(command.get_args().map(OsString::from).collect(), root).unwrap()
+    /// What a start with `command`'s arguments opens: its profile, and AniCraft's own arguments.
+    fn read_command(flavor: BuildFlavor, command: &std::process::Command) -> (Profile, crate::Args) {
+        let launch = launch_profile::parse_startup(flavor, command.get_args().map(OsString::from)).unwrap();
+        let args = crate::parse_args(launch.passthrough_args.into_iter().map(|arg| arg.into_string().unwrap())).unwrap();
+        (launch.profile, args)
     }
 
     #[test]
@@ -560,40 +564,32 @@ mod tests {
         let files = [PathBuf::from("walk cycle.anicraft"), PathBuf::from("--profile-root")];
         let shot = Path::new("screen shot.png");
         let command = replacement_command(Path::new("anicraft"), &Profile::Stable, Dx12, &files, Some((shot, Some(800))));
-        let launch = read_command(&command);
-        let args = crate::parse_args(launch.args.into_iter().map(|arg| arg.into_string().unwrap())).unwrap();
-        assert_eq!(launch.profile, Profile::Stable);
+        let (profile, args) = read_command(BuildFlavor::Stable, &command);
+        assert_eq!(profile, Profile::Stable);
         assert_eq!(args.files, files);
         assert_eq!(args.shot.as_deref(), Some(shot));
         assert_eq!(args.look.shot_width, Some(800));
     }
 
+    /// A Nightly replacement starts in the profile the lost window had, by the Launcher's form,
+    /// and a document named like one of that form's flags is still a document.
     #[test]
-    fn nightly_replacement_uses_the_validated_root_and_honours_each_launch_grammar() {
-        use crate::build_flavor::{BuildFlavor, require_profile};
-        let root = std::env::temp_dir().join("Nightly private profile").join("anicraft");
-        let profile = Profile::NightlyV1(root.clone());
+    fn nightly_replacement_keeps_its_profile_root_and_literal_document_paths() {
+        let root = PathBuf::from(if cfg!(windows) { "C:/NightlyData/profiles/anicraft" } else { "/nightly-data/profiles/anicraft" });
+        let profile = Profile::NightlyV1(root);
         let files = [PathBuf::from("--launch-profile"), PathBuf::from("scene with spaces.anicraft")];
-        let legacy = launch_profile::parse_startup(vec![files[1].clone().into_os_string()], None).unwrap();
-        assert!(require_profile(BuildFlavor::NightlyV1, &legacy.profile).is_err());
-
         let exe = Path::new("anicraft");
         let command = replacement_command(exe, &profile, Vulkan, &files, None);
+        // The wrapper's variable is taken out: the two forms can't be combined.
         assert!(command.get_envs().any(|(key, value)| key == launch_profile::ROOT_ENV && value.is_none()));
-        let launch = read_command(&command);
-        require_profile(BuildFlavor::NightlyV1, &launch.profile).unwrap();
-        let launch = launch_profile::prepare(launch, |candidate| {
-            assert_eq!(candidate.as_os_str(), root.as_os_str());
-            Ok(root.clone())
-        }).unwrap();
-        assert_eq!(launch.profile, profile);
-        assert_eq!(launch.args, ["--".into(), files[0].clone().into_os_string(), files[1].clone().into_os_string()]);
+        let (read, args) = read_command(BuildFlavor::NightlyV1, &command);
+        assert_eq!(read, profile);
+        assert_eq!(args.files, files);
 
         let shot = Path::new("nightly shot.png");
         let command = replacement_command(exe, &profile, Vulkan, &files, Some((shot, Some(640))));
-        let launch = read_command(&command);
-        let args = crate::parse_args(launch.args.into_iter().map(|arg| arg.into_string().unwrap())).unwrap();
-        assert_eq!(launch.profile, profile);
+        let (read, args) = read_command(BuildFlavor::NightlyV1, &command);
+        assert_eq!(read, profile);
         assert_eq!(args.files, files);
         assert_eq!(args.shot.as_deref(), Some(shot));
         assert_eq!(args.look.shot_width, Some(640));
