@@ -261,7 +261,11 @@ fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(
     // The common settings, then the class's own.
     let tail = (|| {
         r.u32()?;
-        let _flags = r.u32()?; // 7 (or 0x107 when exported for ActionScript)
+        // 7, or 0x107 when exported for ActionScript: the two values seen. Anything else is not
+        // this record, and reading on would take whatever follows for a bitmap or a sound.
+        if !matches!(r.u32()?, 7 | 0x107) {
+            return None;
+        }
         r.u8()?;
         for _ in 0..3 {
             r.skip_string()?;
@@ -278,7 +282,10 @@ fn media_at(contents: &[u8], at: usize, declared: Option<MediaKind>) -> Option<(
         r.u8()?;
         r.skip_string()?;
         r.u8()?;
-        let _marker = r.u32()?; // 0 in Flash 8, 1 in later versions
+        // 0 in Flash 8, 1 in later versions.
+        if !matches!(r.u32()?, 0 | 1) {
+            return None;
+        }
         match r.u8()? {
             0x03 => Some((MediaKind::Bitmap, None)),
             0x0A => {

@@ -826,7 +826,14 @@ fn instance(inst: &archive::InstanceRec, ctx: &mut Ctx) -> Option<Element> {
     } else if inst.track_as_menu {
         ctx.report.skip("button track-as-menu settings (left out)");
     }
-    let filters: Vec<FilterEntry> = if !inst.filters.is_empty() && !spend_n(ctx, inst.filters.len()) {
+    // Flash 8 to CS4 put filters on movie clips, buttons and text only, and so does our model
+    // (the filter commands list and remove them there): a list on a graphic instance is left
+    // out and said, not attached where nothing could show or remove it.
+    let on_graphic = inst.class == InstanceClass::Graphic && !inst.filters.is_empty();
+    if on_graphic {
+        ctx.report.skip("filters on graphic instances (left out)");
+    }
+    let filters: Vec<FilterEntry> = if on_graphic || (!inst.filters.is_empty() && !spend_n(ctx, inst.filters.len())) {
         Vec::new()
     } else {
         inst.filters.iter().map(filter_entry).collect()

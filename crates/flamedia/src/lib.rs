@@ -50,7 +50,8 @@
 //! `0E` mono; read like SWF's sound format bits). Its length is
 //! `sampleCount × channels × 2` exactly. [`RawSound::to_wav`] wraps it as a WAV file, losslessly.
 //!
-//! Compressed (MP3, ADPCM) and 8-bit storage are unobserved and refused.
+//! 8-bit storage is unsigned, as SWF's uncompressed sound is (its public specification says so),
+//! and is widened to 16 bits. Compressed storage (MP3, ADPCM) is unobserved and refused.
 //!
 //! Everything is bounded: images to [`MAX_EDGE`] a side and [`MAX_PIXEL_BYTES`] inflated (the
 //! inflater stops at the size the header promises), sounds to [`MAX_SOUND_SAMPLES`]. Nothing

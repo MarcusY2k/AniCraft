@@ -1982,6 +1982,8 @@ fn unknown_filter_kinds_are_reported_and_siblings_still_place() {
                 // Unknown filter kind 0x04 (GradientGlow) with arbitrary body bytes.
                 w.instance(&InstSpec { blend: 3, filters: vec![vec![0x04, 0x01, 0x02, 0x03, 0x04]], ..InstSpec::default() });
                 // Next sibling instance with a known filter and Multiply blend must still decode.
+                // It is a graphic, which those versions give no filters: the list is read (so what
+                // follows it is found) and then left out and reported, not attached.
                 w.instance(&InstSpec { blend: 3, filters: vec![filter_blur(true, 4.0, 4.0, 1)], ..InstSpec::default() });
             });
         });
@@ -1997,7 +1999,8 @@ fn unknown_filter_kinds_are_reported_and_siblings_still_place() {
     assert!(f0.is_empty());
     let ElementKind::Symbol { blend: b1, filters: f1, .. } = &els[1].kind else { panic!("symbol 1") };
     assert_eq!(*b1, BlendMode::Multiply);
-    assert_eq!(f1.len(), 1);
+    assert!(f1.is_empty(), "a graphic instance takes no filters: {f1:?}");
+    assert_eq!(report.skipped.get("filters on graphic instances (left out)"), Some(&1), "{:?}", report.skipped);
 }
 
 #[test]
