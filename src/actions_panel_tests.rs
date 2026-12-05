@@ -725,3 +725,39 @@ fn a_pinned_keyframe_that_becomes_an_action_list_says_so_and_can_be_unpinned() {
     ui.click("Pin");
     assert!(ui.app.s.script_pins.is_empty() && ui.app.s.script_pin_active.is_none(), "the pressed Pin button unpins it");
 }
+
+#[test]
+fn a_line_command_in_a_pinned_tab_changes_the_pinned_script_not_the_playheads() {
+    let (s, top, credits) = two_scenes();
+    let mut ui = open_panel(s);
+    ui.app.run("script.pin", json!({"scene": 0, "layer": top, "frame": 0}));
+    ui.app.run("find.goto", json!({"scene": 1, "layer": credits, "frame": 4}));
+    ui.settle();
+    assert_eq!(ui.editor().as_deref(), Some("pinned();"));
+    let editor = ui.nodes.iter().find(|(_, n)| n.label() == Some("Frame script")).map(|(id, _)| *id).expect("the editor");
+    ui.act(editor, Action::Focus);
+    ui.settle();
+    ui.press(Key::CloseBracket, Modifiers::COMMAND);
+    ui.settle();
+    let text = |ui: &Ui, scene: usize, layer: u64, frame: u32| ui.app.s.doc.scenes[scene].timeline.layer(anicraft_engine::doc::LayerId(layer)).and_then(|l| l.keyframe_at(frame)).and_then(|k| k.script.as_ref()).and_then(FrameScript::source).map(|s| s.text.clone());
+    let pinned = text(&ui, 0, top, 0).expect("the pinned script");
+    assert!(pinned.ends_with("pinned();") && pinned.len() > "pinned();".len(), "the pinned script was indented: {pinned:?}");
+    assert_eq!(text(&ui, 1, credits, 4).as_deref(), Some("stop();"), "the script under the playhead was left alone");
+}
+
+#[test]
+fn a_pin_whose_keyframe_is_cleared_says_so_and_never_shows_the_keyframe_before_it() {
+    let (mut s, top, _) = two_scenes();
+    // A second keyframe on the same layer, with its own script, is the one pinned.
+    s.execute("timeline.insert_keyframe", &json!({"layer": top, "frame": 9})).unwrap();
+    script(&mut s, None, top, 9, "later();");
+    let mut ui = open_panel(s);
+    ui.app.run("script.pin", json!({"scene": 0, "layer": top, "frame": 9}));
+    ui.settle();
+    assert_eq!(ui.editor().as_deref(), Some("later();"));
+    ui.app.run("timeline.clear_keyframe", json!({"layer": top, "frame": 9}));
+    ui.settle();
+    // Frame 10 now belongs to the first keyframe, whose script is another one.
+    assert!(ui.editor().is_none(), "the tab must not show (or edit) {:?}", ui.editor());
+    assert!(ui.has("The keyframe this script was on is gone."), "{:?}", ui.texts());
+}

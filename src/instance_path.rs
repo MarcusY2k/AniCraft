@@ -39,7 +39,7 @@ struct Row {
 /// said in the status bar.
 pub fn open(app: &mut App) {
     if let Err(why) = script_target(app) {
-        app.status_ok(why);
+        app.status_err(why);
         return;
     }
     app.path_picker = Some(Picker { absolute: false, cursor: 0, focus: true });
@@ -61,7 +61,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
     }
     if let Err(why) = script_target(app) {
         app.path_picker = None;
-        app.status_ok(why);
+        app.status_err(why);
         return;
     }
     let mut open = true;
@@ -87,7 +87,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
 
 /// The keyframe the panel would edit, or why a path cannot be inserted there.
 fn script_target(app: &App) -> Result<crate::actions_panel::FrameTarget, &'static str> {
-    let Some(t) = crate::actions_panel::keyframe(app, &app.s.doc) else {
+    let Some(t) = crate::actions_panel::shown_target(app, &app.s.doc) else {
         return Err(tr!("There is no keyframe here to insert a path into."));
     };
     if crate::actions_panel::holds(app, &t) != crate::actions_panel::Holds::Script {
@@ -101,7 +101,7 @@ fn commit(app: &mut App, ctx: &egui::Context, insert: &str) {
     let ready = match script_target(app) {
         Ok(t) => t,
         Err(why) => {
-            app.status_ok(why);
+            app.status_err(why);
             return;
         }
     };

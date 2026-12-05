@@ -193,6 +193,7 @@ fn editor_side(app: &mut App, ui: &mut egui::Ui) {
     pin_row(app, ui, pinned, target.is_some());
     let Some(t) = target else {
         app.script_nav.caret = None;
+        app.script_nav.target = None;
         app.script_nav.pending_caret = None;
         return;
     };
@@ -208,6 +209,7 @@ fn editor_side(app: &mut App, ui: &mut egui::Ui) {
         Holds::Script => script_view(app, ui, &t, source.as_ref(), pinned),
         kind => {
             app.script_nav.caret = None;
+            app.script_nav.target = None;
             app.script_nav.pending_caret = None;
             not_code(ui, &t, kind);
         }
@@ -338,7 +340,9 @@ fn pinned_target(doc: &Document, pin: &ScriptPin) -> std::result::Result<FrameTa
     if layer.kind == LayerKind::Folder {
         return Err(tr!("This script was on a folder layer, which keeps no frames.").to_string());
     }
-    let k = layer.keyframe_at(pin.frame).ok_or_else(|| tr!("The keyframe this script was on is gone.").to_string())?;
+    // The pin is that keyframe, not whichever one covers its frame: once it is cleared the
+    // frame belongs to the keyframe before it, whose script this tab must not show or edit.
+    let k = layer.keyframe_at(pin.frame).filter(|k| k.start == pin.frame).ok_or_else(|| tr!("The keyframe this script was on is gone.").to_string())?;
     let in_clip = pin.symbol.is_none_or(|_| kind == Some(SymbolKind::MovieClip));
     let runs = in_clip && layer.kind != LayerKind::Guide;
     let mut base = json!({"layer": layer.id.0, "frame": k.start});
@@ -482,6 +486,7 @@ fn script_view(app: &mut App, ui: &mut egui::Ui, t: &FrameTarget, src: Option<&S
     // The text, with line endings shown as typed (a file's CR LF reads as one break).
     let shown = shown_script(src);
     let mut edited = shown.clone();
+    app.script_nav.target = Some(t.base.clone());
     // Each view keeps its own editor id, so egui keeps its caret and scroll there while another
     // tab is in front; switching back puts the caret where it was left.
     let editor_id = if pinned {
@@ -597,10 +602,17 @@ fn clamp_range(text: &str, range: (usize, usize)) -> (usize, usize) {
 
 /// The script on the keyframe the panel is showing, as the editor spells line breaks.
 fn script_now(app: &App) -> String {
-    let Some(src) = app.s.timeline().layer(app.s.layer).and_then(|l| l.keyframe_at(app.s.frame)).and_then(|k| k.script.as_ref()).and_then(FrameScript::source) else {
-        return String::new();
-    };
-    if src.text.contains('\r') { src.text.replace("\r\n", "\n") } else { src.text.clone() }
+    shown_script(shown_target(app, &app.s.doc).as_ref().and_then(|t| t.script.as_ref()).and_then(FrameScript::source))
+}
+
+/// The keyframe whose script the panel shows: the pinned one when a pinned tab is in front,
+/// otherwise the timeline's. Everything that edits "the open script" from outside the editor
+/// (line commands, Insert Instance Path) asks here, so it never lands in another script.
+pub(crate) fn shown_target(app: &App, doc: &Document) -> Option<FrameTarget> {
+    match active_pin(app) {
+        Some(pin) => pinned_target(doc, &pin).ok(),
+        None => keyframe(app, doc),
+    }
 }
 
 #[derive(Clone)]
@@ -634,7 +646,13 @@ pub(crate) fn is_script_aid(id: &str) -> bool {
 /// so the command is its own undo step. The caret it returns is applied when the editor draws.
 pub(crate) fn run_aid(app: &mut App, id: &'static str) {
     app.s.end_gesture();
-    let mut p = json!({});
+    // Without a script on show there is no selection to act on: the command alone would take
+    // the whole script of the timeline's frame, which is not what a shortcut pressed
+    // elsewhere in the window means.
+    let Some(mut p) = app.script_nav.target.clone().filter(|_| app.panel_visible(crate::dock::Panel::Actions)) else {
+        app.status_err(tr!("Open a script in the Actions panel first: this changes the lines selected there."));
+        return;
+    };
     if let Some((anchor, primary)) = app.script_nav.caret {
         p["from"] = json!(anchor);
         p["to"] = json!(primary);

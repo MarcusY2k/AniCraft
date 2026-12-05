@@ -103,6 +103,10 @@ pub struct View {
     pub caret: Option<(usize, usize)>,
     /// A selection a command asked for, applied the next time the editor is drawn.
     pub pending_caret: Option<(usize, usize)>,
+    /// The script the editor last drew, as the parameters that name it (`layer`, `frame`,
+    /// and `symbol` or `scene`): what a line command from a menu or a shortcut edits. It is
+    /// the pinned script when a pinned tab is in front, not the timeline's frame.
+    pub target: Option<serde_json::Value>,
 }
 
 /// What a keyframe holds that is worth a row: script text a person wrote, a list with an action
