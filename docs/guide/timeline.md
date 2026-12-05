@@ -274,11 +274,19 @@ Inside a tween span, AniCraft always records a key when you edit artwork. On a r
   the edit into it, leaving earlier frames unchanged. The keyframe and the edit are one undo step.
 * On a frame that is already a keyframe, edits happen in place as usual. Moving the playhead or
   selecting artwork never creates a keyframe.
-* On an empty frame past the layer's last keyframe, Auto Keyframe follows **F6** (extending the
-  previous span and copying its artwork into the new keyframe). Locked and hidden layers are never
-  auto-keyed, and tween spans keep their own tween auto-keying.
+* On a frame past the layer's last keyframe nothing shows, so the new keyframe starts blank
+  there, as it does with Auto Keyframe off (press **F6** instead to start from a copy). Locked
+  and hidden layers are never auto-keyed, and tween spans keep their own tween auto-keying.
+* The camera layer and armature layers are keyed the same way when you move the camera or pose
+  a bone on a held frame.
+* To take part of a merged drawing with a marquee or the Lasso on a held frame, press **F6**
+  first: selecting never makes a keyframe, and cutting a piece out of the earlier keyframe would
+  change the frames before the playhead.
+* A group or drawing object opened for editing on a held frame is still edited in the earlier
+  keyframe; press **F6** before you open it.
 * **Auto Keyframe** is off by default, keeping the manual **F6** / **F7** workflow until you turn
-  it on. It is editor state, shared across open documents and not saved in the file.
+  it on. It is editor state, shared across open documents, not saved in the file, and off again
+  the next time AniCraft starts.
 
 As in Animate, the keys keep you moving along the timeline:
 

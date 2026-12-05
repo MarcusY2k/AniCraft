@@ -1311,9 +1311,10 @@ impl Session {
         }
         // Inside a motion tween edits key properties, never the timeline.
         let (needs_key, copy) = match layer.keyframe_at(frame) {
-            // Past the end or in a gap: with Auto Keyframe on, follow F6 (copy the previous key);
-            // otherwise start a blank keyframe as before.
-            None => (true, auto_key),
+            // Past the layer's end the frame shows nothing, so the keyframe starts blank, with
+            // Auto Keyframe on as with it off: the toggle copies what a frame shows, and a copy
+            // of the last keyframe here would put artwork on a frame that had none.
+            None => (true, false),
             Some(k) if k.motion.is_some() => (false, false),
             Some(k) if k.start == frame => (false, false),
             Some(k) if k.tween.is_some() || auto_key => (true, true),

@@ -306,15 +306,23 @@ fn auto_keyframe_edge_cases_past_end_locked_hidden_and_tweens() {
     let mut s = Session::default();
     run(&mut s, "timeline.toggle_auto_keyframe", json!({"on": true}));
 
-    // Past the layer's last keyframe: follows F6 (extends previous key and copies its artwork).
+    // Past the layer's last keyframe the frame shows nothing: the new keyframe starts blank, as
+    // it does with Auto Keyframe off, and holds only what is drawn on it.
     let a = layer_with(&mut s, &[(0, 5)]);
     s.layer = a;
     run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 20, "h": 20, "object": true}));
+    let shown = |s: &Session, f: u32| s.timeline().layer(a).and_then(|l| l.keyframe_at(f)).map_or(0, |k| k.elements.len());
     run(&mut s, "timeline.goto", json!({"frame": 10}));
     run(&mut s, "draw.rect", json!({"x": 40, "y": 0, "w": 20, "h": 20, "object": true}));
-    assert_eq!(spans(&s, a), vec![(0, 10), (10, 1)]);
-    assert_eq!(s.timeline().layer(a).unwrap().keyframe_at(0).unwrap().elements.len(), 1);
-    assert_eq!(s.timeline().layer(a).unwrap().keyframe_at(10).unwrap().elements.len(), 2);
+    assert_eq!(shown(&s, 0), 1, "the first keyframe keeps its one object");
+    assert_eq!(shown(&s, 10), 1, "the new keyframe holds only what was drawn on it");
+    let on = s.doc.clone();
+    // The same two steps with the toggle off give the same document.
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "timeline.toggle_auto_keyframe", json!({"on": false}));
+    run(&mut s, "draw.rect", json!({"x": 40, "y": 0, "w": 20, "h": 20, "object": true}));
+    assert_eq!(spans(&s, a), on.scenes[0].timeline.layer(a).map(|l| l.keyframes.iter().map(|k| (k.start, k.duration)).collect::<Vec<_>>()).unwrap_or_default(), "past the end, on and off agree");
+    run(&mut s, "timeline.toggle_auto_keyframe", json!({"on": true}));
 
     // Locked layer: edit refused, no keyframe inserted.
     let locked = layer_with(&mut s, &[(0, 15)]);

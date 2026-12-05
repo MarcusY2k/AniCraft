@@ -320,8 +320,8 @@ impl Icon {
             // the timeline's Undo and Redo buttons.
             Icon::Undo => ("anicraft-undo", false),
             Icon::Redo => ("anicraft-redo", false),
-            // Auto Keyframe: a filled keyframe dot inside an automatic circular arrow (AniCraft
-            // original, on Lucide's grid).
+            // Auto Keyframe: a keyframe dot (ours) inside the arrow of Lucide's `rotate-cw`
+            // (ISC; see ATTRIBUTION.md).
             Icon::AutoKeyframe => ("anicraft-auto-keyframe", false),
             // The stage with crop marks at its corners (AniCraft original, on Lucide's grid):
             // Clip Content Outside the Stage.
