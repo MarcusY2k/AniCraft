@@ -6,6 +6,7 @@ use crate::theme::{Section, T, TARGET, TOOL_BUTTON, TOOL_ICON, Type, color, sect
 use anicraft_engine::doc::{ColorEffect, ColorStyle, ElementKind, LibraryItem, LineType, MAX_PATH_OFFSET, Paint, Rgba, SymbolKind, TextKind, evaluate_layer_elements};
 use crate::a11y::{self, Named};
 use egui::{Color32, Rect, Sense, Stroke, StrokeKind, Role, pos2, vec2};
+use anicraft_engine::paint_preview::PaintPreview;
 use serde_json::{Value, json};
 
 // ----- tools --------------------------------------------------------------------------------
@@ -27,6 +28,8 @@ fn tool_icon(tool: Tool) -> Icon {
         Tool::Eraser => Icon::Eraser,
         Tool::Rect => Icon::Rect,
         Tool::Oval => Icon::Oval,
+        Tool::RectPrimitive => Icon::RectPrimitive,
+        Tool::OvalPrimitive => Icon::OvalPrimitive,
         Tool::Star => Icon::PolyStar,
         Tool::Line => Icon::Line,
         Tool::PaintBucket => Icon::Bucket,
@@ -487,6 +490,19 @@ pub fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                     .on_hover_text(tr!("An assistant can edit this document through a control port on this computer. Its edits appear here at once and undo like your own. Started with --control; close AniCraft to turn it off."));
                 ui.add_space(12.0);
             }
+            // Agents in the open window (the ArtCraft Launcher's switch): in view while they can
+            // edit it, and when they can't although the switch lets them, with why.
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(status) = crate::remote::agents_status(app) {
+                if let Some(problem) = status.problem.as_ref().filter(|p| !matches!(p, craft_automation::agents::LinkProblem::NotAllowed)) {
+                    ui.label(text(Type::Label, tr!("AI agents can't connect")).color(T.error)).on_hover_text(problem.to_string());
+                    ui.add_space(12.0);
+                } else if status.port.is_some() {
+                    ui.label(text(Type::Label, tr!("AI agents on")).color(T.text_faint))
+                        .on_hover_text(tr!("AI apps such as Claude can edit this document while ArtCraft Launcher › Settings › AI agents is on. Their edits appear here at once and undo like your own. Only programs on this computer can connect."));
+                    ui.add_space(12.0);
+                }
+            }
             if let Some(a) = crate::autosave::status(app, now) {
                 ui.label(small(a)).on_hover_text(tr!("A recovery copy of your unsaved work. If AniCraft closes unexpectedly, the next start offers it back."));
                 ui.add_space(12.0);
@@ -606,13 +622,18 @@ pub(crate) fn scale_grid_props(app: &mut App, ui: &mut egui::Ui, id: anicraft_en
 }
 
 /// A property row for values: proportional label (left-aligned column), monospace fields.
-fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     crate::theme::form_row(ui, crate::theme::FORM_LABEL_DOCK, label, |ui| with_type(ui, Type::Data, add));
 }
 
 /// A property row whose field holds prose (names, labels, preset choices).
-fn row_prose(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn row_prose(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     crate::theme::form_row(ui, crate::theme::FORM_LABEL_DOCK, label, add);
+}
+
+/// A swatch's colour with the alpha the picker keeps.
+fn with_alpha(c: [u8; 3], a: f32) -> Rgba {
+    Rgba::new(f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0, a)
 }
 
 /// The Colour panel (ADR 0075): the stroke and fill colours new drawing uses, and, with
@@ -624,8 +645,11 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
     let (mut stroke, mut fill) = (rgba(st.stroke), rgba(st.fill));
     let (mut stroke_changed, mut fill_changed) = (false, false);
     let mut target = app.colour_target;
+    // The swatch under the pointer, previewed on the selection (#436).
+    let (mut stroke_hover, mut fill_hover) = (None, None);
     row(ui, tr!("Stroke"), |ui| {
         let r = crate::colour::button_alpha(ui, &mut stroke).named(tr!("Stroke colour"));
+        stroke_hover = crate::colour::hovered_swatch(ui.ctx(), &r);
         if r.clicked() {
             target = crate::swatches_panel::ColourTarget::Stroke;
         }
@@ -634,6 +658,7 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
     });
     row(ui, tr!("Fill"), |ui| {
         let r = crate::colour::button_alpha(ui, &mut fill).named(tr!("Fill colour"));
+        fill_hover = crate::colour::hovered_swatch(ui.ctx(), &r);
         if r.clicked() {
             target = crate::swatches_panel::ColourTarget::Fill;
         }
@@ -652,6 +677,12 @@ pub(crate) fn colour_panel(app: &mut App, ui: &mut egui::Ui) {
         }
     });
     app.colour_target = target;
+    if let Some(h) = stroke_hover {
+        app.preview_paint(PaintPreview::Stroke(with_alpha(h, f32::from(stroke[3]) / 255.0)));
+    }
+    if let Some(h) = fill_hover {
+        app.preview_paint(PaintPreview::Fill(with_alpha(h, f32::from(fill[3]) / 255.0)));
+    }
     crate::swatches_panel::target_toggle(app, ui);
     if !(stroke_changed || fill_changed) {
         ui.label(text(Type::Caption, if app.s.selection.is_empty() { tr!("New shapes and text use these colours.") } else { tr!("Changes apply to the selection and to new drawing.") }));
@@ -817,7 +848,7 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
     // ---- tool options first while a drawing tool is in hand: they're what you reach for ----
     // (While typing, the selected characters' section above takes the Text tool's place.)
     let typing = app.text_edit.is_some();
-    if (!typing || app.tool != Tool::Text) && matches!(app.tool, Tool::Rect | Tool::Oval | Tool::Star | Tool::Line | Tool::Pen | Tool::Text | Tool::Pencil | Tool::Brush | Tool::PaintBrush | Tool::Eraser | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper) {
+    if (!typing || app.tool != Tool::Text) && matches!(app.tool, Tool::Lasso | Tool::RectPrimitive | Tool::OvalPrimitive | Tool::Rect | Tool::Oval | Tool::Star | Tool::Line | Tool::Pen | Tool::Text | Tool::Pencil | Tool::Brush | Tool::PaintBrush | Tool::Eraser | Tool::PaintBucket | Tool::InkBottle | Tool::Eyedropper) {
         let title = tr!("{tool} tool", tool = crate::i18n::t(app.tool.label()));
         section(ui, "prop_tool", Section::Rule, &title, None, |ui| tool_props(app, ui));
     }
@@ -867,6 +898,14 @@ pub(crate) fn properties(app: &mut App, ui: &mut egui::Ui) {
             (n, 0 | 1) => trn!("{n} element", "{n} elements", n),
             (n, l) => trn!("{n} element {on_layers}", "{n} elements {on_layers}", n, on_layers = trn!("on {n} layer", "on {n} layers", l)),
         };
+        // A Rectangle or Oval Primitive's own options (ADR 0142), while its outline is theirs:
+        // first, because they are what a primitive is selected for.
+        if let [one] = sel.as_slice()
+            && let ElementKind::Shape(sh) = &one.kind
+            && let Some(p) = sh.live_primitive()
+        {
+            section(ui, "prop_primitive", Section::Rule, crate::i18n::t(crate::primitives::title(&p)), None, |ui| crate::primitives::selected_rows(app, ui, one.id, p));
+        }
         section(ui, "prop_selection", Section::Rule, &title, None, |ui| selection_props(app, ui, e, &sel));
         // A button, movie clip or input text instance: what it does on events (shown for one).
         crate::instance_events::section(app, ui, &sel);
@@ -1512,6 +1551,9 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
                 // The one colour picker, with the fill's type (ADR 0074): a gradient shows as its
                 // ramp here and is edited in the picker.
                 let (r, edit) = crate::colour_panel::swatch(ui, sh.fill.as_ref(), &bitmaps);
+                if let (Some(h), Some(Paint::Solid(c))) = (crate::colour::hovered_swatch(ui.ctx(), &r), &sh.fill) {
+                    app.preview_paint(PaintPreview::Fill(with_alpha(h, c.a)));
+                }
                 r.named(tr!("Fill colour")).on_hover_text(tr!("Fill: click for its colour and how clear it is, or a gradient or bitmap fill"));
                 match edit {
                     Some(crate::colour_panel::FillEdit::Solid(p)) => live(app, tr_noop!("Fill colour"), "element.set_fill", json!({"color": crate::colour::to_hex(p, true)})),
@@ -1550,7 +1592,11 @@ fn selection_props(app: &mut App, ui: &mut egui::Ui, e: &anicraft_engine::doc::E
             let mut sc = rgba(sh.stroke.as_ref().map_or(app.s.style.stroke, |s| s.color));
             let mut sw = sh.stroke.as_ref().map_or(app.s.style.stroke_width, |s| s.width);
             row(ui, tr!("Stroke"), |ui| {
-                if crate::colour::button_alpha(ui, &mut sc).named(tr!("Stroke colour")).on_hover_text(tr!("Stroke colour: click to pick the colour and how clear it is")).changed() {
+                let r = crate::colour::button_alpha(ui, &mut sc);
+                if let Some(h) = crate::colour::hovered_swatch(ui.ctx(), &r).filter(|_| sh.stroke.is_some()) {
+                    app.preview_paint(PaintPreview::Stroke(with_alpha(h, f32::from(sc[3]) / 255.0)));
+                }
+                if r.named(tr!("Stroke colour")).on_hover_text(tr!("Stroke colour: click to pick the colour and how clear it is")).changed() {
                     live(app, tr_noop!("Stroke colour"), "element.set_stroke", json!({"color": crate::colour::to_hex(sc, true)}));
                 }
                 // On/off like the fill, so the width can stop at a hairline: dragging it all the
@@ -2943,7 +2989,11 @@ fn document_props(app: &mut App, ui: &mut egui::Ui) {
         });
         let mut bg = rgb(st.background);
         row(ui, tr!("Stage"), |ui| {
-            if crate::colour::button(ui, &mut bg).named(tr!("Stage colour")).changed() {
+            let r = crate::colour::button(ui, &mut bg);
+            if let Some(h) = crate::colour::hovered_swatch(ui.ctx(), &r) {
+                app.preview_paint(PaintPreview::Stage(with_alpha(h, 1.0)));
+            }
+            if r.named(tr!("Stage colour")).changed() {
                 live(app, tr_noop!("Stage colour"), "doc.set_stage", json!({"background": hex(bg)}));
             }
             ui.label(text(Type::Data, trn!("{n} frame", "{n} frames", app.s.frame_count())).color(T.text_faint));
@@ -3259,8 +3309,22 @@ fn sound_rows(app: &mut App, ui: &mut egui::Ui, current: Option<anicraft_engine:
         })
         .response
         .set_name(tr!("Sound effect"));
-        if ui.small_button(tr!("Edit…")).on_hover_text(tr!("Edit Envelope: the volume of each channel over the sound's time")).named(tr!("Edit sound envelope")).clicked() {
+        if ui.small_button(tr!("Edit…")).on_hover_text(tr!("Edit Envelope: the volume of each channel over the sound's time, and its in and out points")).named(tr!("Edit sound envelope")).clicked() {
             crate::envelope::open(app);
+        }
+    });
+    // The part of the sound it plays (ADR 0140), and Split Audio at the playhead.
+    row_prose(ui, tr!("Plays"), |ui| {
+        let part = app.s.doc.sound(f.sound).map(|x| (f.window(x.frames), f64::from(x.rate.max(1)), x.frames));
+        let shown = match part {
+            Some(((first, len), rate, total)) if (first, len) != (0, total) => tr!("{from} s to {to} s", from = format!("{:.2}", first as f64 / rate), to = format!("{:.2}", (first + len) as f64 / rate)),
+            _ => tr!("All of it").to_string(),
+        };
+        ui.label(text(Type::Body, shown)).on_hover_text(tr!("The sound's in and out points: set them in Edit Envelope"));
+        let can = crate::menus::enabled(app, "sound.split");
+        let tip = if can { tr!("Cut the sound at the playhead into two keyframes, each with its own sound settings") } else { tr!("Put the playhead inside a Stream sound, after its first frame") };
+        if ui.add_enabled(can, egui::Button::new(tr!("Split Audio")).small()).on_hover_text(tip).on_disabled_hover_text(tip).clicked() {
+            app.run("sound.split", json!({}));
         }
     });
     // What the sound can drive (ADR 0114): an object's property by its loudness, or a mouth.
@@ -3288,6 +3352,10 @@ pub(crate) fn stroke_only(tool: Tool) -> bool {
 fn tool_props(app: &mut App, ui: &mut egui::Ui) {
     if app.tool == Tool::Eraser {
         eraser_props(app, ui);
+        return;
+    }
+    if app.tool == Tool::Lasso {
+        crate::lasso::props(app, ui);
         return;
     }
     if app.tool == Tool::Text {
@@ -3384,6 +3452,7 @@ fn tool_props(app: &mut App, ui: &mut egui::Ui) {
             ui.add(egui::DragValue::new(&mut app.rect_radius).suffix(" px").range(0.0..=500.0)).set_name(tr!("Corner radius"));
         }),
         Tool::Star => polystar_props(app, ui),
+        Tool::RectPrimitive | Tool::OvalPrimitive => crate::primitives::tool_rows(app, ui),
         Tool::PaintBucket => row_prose(ui, tr!("Gap size"), |ui| {
             egui::ComboBox::from_id_salt("bucket_gap").width(crate::theme::fit(ui, 170.0)).selected_text(crate::i18n::t(app.bucket_gap.label())).show_ui(ui, |ui| {
                 for g in crate::app::GapSize::ALL {
