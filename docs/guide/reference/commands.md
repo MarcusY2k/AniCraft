@@ -1,6 +1,6 @@
 # Command reference
 
-Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 433 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
+Everything you can do in AniCraft is a command: the menus, the shortcuts, the command palette (**Ctrl+K**, macOS **⌘K**), `anicraft-cli` and AI assistants over MCP all run the same 449 commands, listed here by menu. The id is what scripts and [working headless](../working-headless.md) use; the parameters are what a command takes as JSON. Commands that change the document are one undo step each. Your own shortcuts (**Help › Keyboard Shortcuts**) replace the defaults shown here; see the [shortcut reference](shortcuts.md).
 
 This page is generated from the command registry, so it always matches the version of AniCraft it came with.
 
@@ -101,6 +101,10 @@ This page is generated from the command registry, so it always matches the versi
   Parameters: `{from?: character index, to?: character index, symbol?, layer?, frame?} puts // at the start of each non-blank line in the selection, or removes it when every such line already starts with //. A blank line is left unchanged. Returns anchor and primary`
 - **Duplicate Line** `script.duplicate_line` · **Ctrl+Alt+D** (macOS **⌥⌘D**) · changes the document
   Parameters: `{from?: character index, to?: character index (the caret; from when to is omitted; 0 when both are), symbol?, layer?, frame?} copies the caret's line below it and moves the caret onto the copy, in the same column. Returns anchor and primary`
+- **Find in Scripts** `script.find`
+  Parameters: `{text: what to find (plain text, not a pattern), match_case?: bool (default false), whole_word?: bool (default false)} → {matches: [{scene | symbol, layer, frame (the keyframe's first frame, from 0), line, column (both from 1, in characters), line_text}], total} every match in every kept frame script, scenes then symbols; action lists and plug-in entries are not scripts`
+- **Find in Script** `script.find_in`
+  Parameters: `{text, match_case?: bool (default false), whole_word?: bool (default false), regex?: bool (default false; a pattern, run in linear time and size-limited), symbol?: id, layer?, frame?} → {matches: [{start, end (characters, from 0), line, column (from 1)}], total, truncated} every match in the one kept frame script at that keyframe (default: the keyframe being edited); changes nothing`
 
 ## View
 
@@ -909,6 +913,8 @@ These commands have no menu item: the panels, the stage and the timeline use the
   Parameters: ``{the script.find_in query, at?: the current match's character start (leave it out for the last)} → {index, start, end, line, column, total, wrapped} the match before `at`, wrapping round to the last; `index` is null when there is no match``
 - **Replace in Script** `script.replace_in` · changes the document
   Parameters: `{text, replacement (with regex, $1 and ${name} put back a group; empty removes the match), match_case?, whole_word?, regex?, at?: the character start of the one match to replace (omit: every match), symbol?: id, layer?, frame?} → {replaced, cleared, text, after (the character just past the one replacement)} replaces matches in the one kept frame script as one undo step; a script left blank is cleared; a result past 1 MiB is refused whole`
+- **Insert Instance Path** `script.insert_instance_path`
+  Parameters: `{symbol?: id of a symbol whose timeline to list (default: the timeline being edited)} → a tree of named movie clips and buttons reachable from it. Each node has name; kind; relative (the names from that timeline joined with dots); absolute (from the main timeline starting at root); and children inside a movie clip. from_main is the named chain from the main timeline when every step was a named instance and null when it is not (from_main_known says which). Changes nothing`
 - **List History Steps** `macro.history`
   Parameters: ``{} → {steps: [{index, label, undone, keep, commands?, why?, rewritten?}]}: every undo-history step as Save As Command keeps it: `keep` false says `why` it can't be kept; `rewritten` names params dropped so the step acts on the selection or active layer``
 - **Save As Command…** `macro.save`
