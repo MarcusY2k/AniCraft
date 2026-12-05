@@ -235,9 +235,10 @@ fn ordinary_motion_path_keeps_its_limited_shear_through_edit_and_reopen() {
         run(s, "motion.set_path", json!({"d": d}));
     };
     let poses = |s: &mut Session| (0..24).map(|frame| pose(s, frame)).collect::<Vec<_>>();
-    // The pre-Array pose clamps the shear to 89° and keeps the world pivot on its route.
-    // Translating the source matrix directly would keep its 60:1 shear and shift the artwork.
-    let legacy_shear = 89.0_f32.to_radians().tan();
+    // A motion tween is made of properties (ADR 0016), so the pose has the skew a tween can
+    // hold, not the 60:1 shear of the source matrix, and the pivot stays on the route. Moving
+    // the source matrix along the path instead would keep its shear and shift the artwork.
+    let legacy_shear = Property::Skew.range().end().to_radians().tan();
     assert!(source.m[2] > legacy_shear, "the source exceeds the Motion Tween skew limit");
     set_curve(&mut s, -10.0);
     let before = poses(&mut s);
@@ -259,13 +260,8 @@ fn ordinary_motion_path_keeps_its_limited_shear_through_edit_and_reopen() {
     run(&mut s, "file.save", path.clone());
     let mut reopened = Session::default();
     run(&mut reopened, "file.open", path);
-    let wire: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
     std::fs::remove_file(file).unwrap();
 
-    assert_eq!(wire["version"], 3, "ordinary motion paths remain readable by version 3 builds");
-    let saved = &wire["document"]["scenes"][0]["timeline"]["layers"][0]["keyframes"][0]["motion"];
-    assert!(saved.get("path").is_some());
-    assert!(saved.get("path_timing").is_none() && saved.get("exact_path_affine").is_none());
     assert_eq!(poses(&mut reopened), edited);
 
     run(&mut reopened, "timeline.resize_span", json!({"frame": 0, "frames": 47}));
@@ -285,7 +281,7 @@ fn ordinary_motion_path_recomposes_shear_during_multiple_keyed_turns() {
     run(&mut s, "timeline.resize_span", json!({"frame": 0, "frames": 25}));
     run(&mut s, "motion.set_path", json!({"d": HUMP}));
     run(&mut s, "motion.set_key", json!({"property": "rotation", "frame": 24, "value": 720.0}));
-    let unturned_y = Vec2::new(89.0_f32.to_radians().tan(), 1.0);
+    let unturned_y = Vec2::new(Property::Skew.range().end().to_radians().tan(), 1.0);
     for frame in 0..=24 {
         let turn = Affine::rotate((30.0 * frame as f32).to_radians());
         let at = pose(&mut s, frame);

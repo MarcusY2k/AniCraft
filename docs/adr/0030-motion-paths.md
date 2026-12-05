@@ -92,11 +92,11 @@ and loses nothing irreversible, so it doesn't ask (ADR 0004).
   pinned to frames, and moving the object at a middle frame pins a new anchor there instead;
   this timing still applies, leg by leg between pinned anchors, and is unchanged for files
   without pins.*
-* Existing motion paths use ADR 0016's property-based transform composition, including the
-  Motion Tween scale and skew limits. This applies even to paths with only position keys.
-  Keyed rotation uses the same composition, and a custom transformation point follows the
-  path's displacement as described in ADR 0111. This preserves the rendered poses of
-  version 3 motion paths through path edits and save/reopen.
+* An object on a motion path is posed from its properties, as every motion tween is (ADR 0016),
+  with the scale and skew limits a tween has, even when only its position is keyed. Keyed
+  rotation is composed the same way, and a transformation point of its own follows the path
+  (ADR 0111). So a path edit, an undo, or saving and reopening never changes the pose; a test
+  on a symbol sheared past the limit guards it (outside PR #784).
 * The X/Y values the Motion Editor shows are timing on a path, not the object's place. Editing
   them retimes the motion along the path.
 * Performance: evaluating a tween on an 8-segment path with orient takes 10–15 µs per object
