@@ -792,7 +792,7 @@ mod guide_reference_tests;
 mod guidelines_tests;
 #[cfg(test)]
 mod dock_narrow_tests;
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod native_menu_tests;
 #[cfg(test)]
 mod architecture_tests;

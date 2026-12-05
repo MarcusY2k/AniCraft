@@ -1,5 +1,5 @@
 //! The macOS menu bar's menus ([`crate::menus::native_tree`]): the in-window bar's commands, and the
-//! keys Mac apps use.
+//! keys Mac apps use. The tree is built on macOS only, so these run on the macOS leg of CI.
 
 use crate::app::App;
 use crate::menus::{Act, Row, TOP_MENUS, native_tree};
@@ -37,7 +37,6 @@ fn every_menu_command_is_in_the_macos_menu_bar() {
 
 /// On a Mac, Redo is ⇧⌘Z as in every Mac app, and the system's Hide and Minimize keys can't be
 /// given to a command (AppKit would take them first).
-#[cfg(target_os = "macos")]
 #[test]
 fn redo_is_shift_cmd_z_and_the_system_keys_are_kept() {
     let app = app();
