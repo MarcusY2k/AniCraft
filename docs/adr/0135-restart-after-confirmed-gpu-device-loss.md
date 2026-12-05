@@ -1,6 +1,6 @@
 # ADR 0135: Restart after confirmed GPU device loss
 
-* Status: proposed (2026-11-27)
+* Status: accepted (2026-12-04, with the platform batch, ADR 0145); from outside PR #693
 * Relates to: ADR 0092, Part 1 (mid-session graphics failures), ADR 0105 (window-device submissions),
   ADR 0015 (autosave), ADR 0112 (document tabs), and the recovery extracted from PR #660
 
