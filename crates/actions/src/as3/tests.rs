@@ -637,3 +637,11 @@ fn scripts_set_html_text_limits_and_listen_for_changes() {
     assert!(err("this.htmlText = \"x\";").2.contains("isn't a text field"));
 }
 
+
+#[test]
+fn formatting_a_deeply_nested_script_stays_small() {
+    // 60,000 opening braces once asked for gigabytes of indentation.
+    let deep = "{".repeat(60_000);
+    let out = format(&deep, &Options::default());
+    assert!(out.len() < deep.len() * 600, "{} bytes for {} braces", out.len(), deep.len());
+}

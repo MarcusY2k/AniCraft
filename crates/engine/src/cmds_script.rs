@@ -307,6 +307,17 @@ fn format(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let text = as3::format::try_format(&old.text, &opts).map_err(|e| EngineError::State(e.message))?;
     let changed = text != old.text;
+    // A formatter must never change what a script does (ADR 0144). The layout is checked
+    // against the compiler, not trusted: the script is rewritten only when the text before
+    // and after compile to the same program.
+    if changed {
+        let Some(before) = meaning(&old.text) else {
+            return Err(EngineError::State("formatting needs a script without problems, so that the result can be checked against it: fix what script.check lists first".into()));
+        };
+        if meaning(&text) != Some(before) {
+            return Err(EngineError::State("the script was left as it is: laid out again it would not compile to the same program".into()));
+        }
+    }
     let after = if changed {
         let script = Arc::new(SourceScript::new(old.language, text));
         k.script = Some(FrameScript::Source(script.clone()));
@@ -320,6 +331,20 @@ fn format(s: &mut Session, p: &Value) -> Result<Value> {
         o.extend(st);
     }
     Ok(out)
+}
+
+/// What a script does: its compiled program with every source position taken out, or `None`
+/// when it doesn't compile. Two texts with the same meaning run the same.
+pub(crate) fn meaning(text: &str) -> Option<Value> {
+    fn scrub(v: Value) -> Value {
+        match v {
+            Value::Object(m) => Value::Object(m.into_iter().filter(|(k, _)| !matches!(k.as_str(), "l" | "line" | "column")).map(|(k, x)| (k, scrub(x))).collect()),
+            Value::Array(a) => Value::Array(a.into_iter().map(scrub).collect()),
+            other => other,
+        }
+    }
+    let compiled = as3::compile(text).ok()?;
+    serde_json::to_value(compiled).ok().map(scrub)
 }
 
 fn set_language(s: &mut Session, p: &Value) -> Result<Value> {

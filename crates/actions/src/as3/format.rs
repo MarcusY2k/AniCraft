@@ -17,6 +17,9 @@ use super::{MAX_TOKENS, Problem};
 /// The indentation of one level. A frame script is written by hand, so the choice is ours and
 /// the settings (issue #731) may expose it later.
 const INDENT: &str = "    ";
+/// The deepest indentation written. Deeper blocks are laid out at this depth, so the output
+/// stays within a fixed multiple of the token count however deeply a hostile script nests.
+const MAX_INDENT_LEVELS: usize = 64;
 
 /// Same-line separator help: the punctuators that read as binary operators (spaces around them).
 const BINARY: [&str; 35] = [
@@ -366,7 +369,7 @@ impl<'a> Printer<'a> {
 
     fn put_indent(&mut self) {
         if self.at_start {
-            for _ in 0..(self.indent + self.continuation) {
+            for _ in 0..(self.indent + self.continuation).min(MAX_INDENT_LEVELS) {
                 self.out.push_str(INDENT);
             }
             self.at_start = false;

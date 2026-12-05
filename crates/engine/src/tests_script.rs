@@ -1083,3 +1083,81 @@ fn insert_instance_path_starts_at_the_main_timeline_only_when_the_way_there_is_n
     assert_eq!(blank.undo_label().map(str::to_string), label);
     assert!(blank.execute("script.insert_instance_path", &json!({"symbol": "no"})).is_err());
 }
+
+/// Scripts whose layout carries meaning: statements ended by a line break, closures inside a
+/// call, a sign after `return`, `import` wildcards, typed vectors, an object literal before a
+/// loop. A formatter that joins or splits their lines changes what they do.
+const LAYOUT_SENSITIVE: &[&str] = &[
+    "addEventListener(\"click\", function(e){\n stop()\n play()\n});",
+    "function f():int{\n return\n 1;\n}",
+    "var a:int = 1\nvar b:int = 2\n-a;",
+    "function g(x:int):int{\n return\n -x;\n}",
+    "import flash.events.*\nstop()",
+    "var v:Vector.<int>\nstop()",
+    "var o = {a:1}\nwhile(false) stop();",
+    "var a=[{x:1}];",
+    "var a = 1\n++a",
+    "var s:String = \"a // not a comment\"\nvar t:String = 'it\'s'\nstop()",
+    "var n = 3 .toFixed(2);",
+    "switch(1){case -1: stop(); break; default: play()}",
+    "stop()\r\nplay()\r\n",
+    "if (true)\n stop()\nelse\n play()\nnextFrame()",
+    "var é = 1\ntrace(é)",
+];
+
+/// A small deterministic soup of script pieces, for inputs nobody thought of.
+fn script_soup(seed: u64, pieces: usize) -> String {
+    const PIECES: &[&str] = &["stop()", "play()", "\n", ";", " ", "{", "}", "(", ")", "[", "]", "return", "-", "+", "++", "1", "x", "var x = ", "function f()", "if (x)", "else", ",", "\"s\"", "// c\n", "/* c */", ".", "a", "while (false)", "x = ", ":int"];
+    let mut state = seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1;
+    let mut out = String::new();
+    for _ in 0..pieces {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        out.push_str(PIECES[(state % PIECES.len() as u64) as usize]);
+    }
+    out
+}
+
+#[test]
+fn script_format_never_changes_what_a_script_does() {
+    let mut s = Session::new(sample::interactive());
+    let layer = s.doc.timeline(0).layers[0].id.0;
+    let at = json!({"layer": layer, "frame": 0});
+    let soup: Vec<String> = (0..600u64).map(|i| script_soup(i, 4 + (i % 24) as usize)).collect();
+    let (mut formatted, mut refused, mut compiled) = (0, 0, 0);
+    for src in LAYOUT_SENSITIVE.iter().map(|s| s.to_string()).chain(soup) {
+        let mut p = at.clone();
+        p["text"] = json!(src);
+        if s.execute("script.set", &p).is_err() {
+            continue; // nothing kept (an empty or whitespace-only soup)
+        }
+        let Some((_, before)) = kept(&s, 0, 0) else { continue };
+        let meant = crate::cmds_script::meaning(&before);
+        compiled += usize::from(meant.is_some());
+        for options in [json!({}), json!({"brace_next_line": true, "break_chained_calls": true, "keep_array_indentation": true, "space_after_keywords": false})] {
+            let mut q = at.clone();
+            if let (Some(q), Some(o)) = (q.as_object_mut(), options.as_object()) {
+                q.extend(o.clone());
+            }
+            let result = s.execute("script.format", &q);
+            let after = kept(&s, 0, 0).expect("formatting never removes a script").1;
+            match result {
+                Ok(v) if v["changed"] == 1 => {
+                    formatted += 1;
+                    assert!(meant.is_some(), "a script with problems was rewritten: {src:?}");
+                    assert_eq!(crate::cmds_script::meaning(&after), meant, "{src:?} became {after:?}");
+                }
+                Ok(_) => assert_eq!(after, before, "reported unchanged: {src:?}"),
+                Err(_) => {
+                    refused += 1;
+                    assert_eq!(after, before, "a refused format left the script as it was: {src:?}");
+                }
+            }
+            // The second option set starts from the same text.
+            s.execute("script.set", &p).unwrap();
+        }
+    }
+    // The check has something to check: scripts that compile, some laid out again, some refused.
+    assert!(compiled > LAYOUT_SENSITIVE.len() / 2 && formatted > 0 && refused > 0, "compiled {compiled}, formatted {formatted}, refused {refused}");
+}
