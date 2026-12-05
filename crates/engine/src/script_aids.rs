@@ -246,18 +246,23 @@ fn map_lines(text: &str, anchor: usize, primary: usize, mut f: impl FnMut(usize,
     let mut out = String::new();
     let mut new_anchor = 0;
     let mut new_primary = 0;
+    // Characters written so far, counted as they go: counting `out` again for every line made
+    // a script of many lines cost the square of its length.
+    let mut written = 0usize;
     for (i, (content, nl)) in lines.iter().enumerate() {
-        let start = out.chars().count();
+        let start = written;
         let body = if (first..=last).contains(&i) { f(i, content) } else { content.clone() };
         out.push_str(&body);
+        written += body.chars().count();
         if *nl {
             out.push('\n');
+            written += 1;
         }
         if i == first {
             new_anchor = start;
         }
         if i == last {
-            new_primary = out.chars().count();
+            new_primary = written;
         }
     }
     Edit { text: out, anchor: new_anchor, primary: new_primary, marks: Vec::new() }

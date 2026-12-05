@@ -610,41 +610,47 @@ fn pattern(p: &Value) -> Result<regex::Regex> {
     }
 }
 
-/// A byte offset snapped back to a character boundary, so a column is never read mid-character.
-fn char_floor(text: &str, at: usize) -> usize {
-    let at = at.min(text.len());
-    if text.is_char_boundary(at) {
-        return at;
-    }
-    let mut floor = 0usize;
-    for (i, _) in text.char_indices() {
-        if i >= at {
-            break;
-        }
-        floor = i;
-    }
-    floor
+/// The most characters of a line a hit carries: a script kept on one long line would otherwise
+/// be copied once for every match in it.
+const LINE_TEXT_CHARS: usize = 240;
+
+/// Walks one script's matches in order, keeping the line and column as it goes, so a script
+/// costs one pass however many matches it has. Lines and columns start at 1; columns count
+/// characters.
+struct Lines<'a> {
+    text: &'a str,
+    /// Bytes of `text` already counted.
+    at: usize,
+    line: u32,
+    /// Byte where the current line starts.
+    start: usize,
+    column: u32,
 }
 
-/// 1-based line and character column of byte `at`, and that line with a trailing CR removed.
-fn line_at(text: &str, at: usize) -> (u32, u32, String) {
-    let at = char_floor(text, at);
-    let mut line = 1u32;
-    let mut start = 0usize;
-    for (i, c) in text.char_indices() {
-        if i >= at {
-            break;
-        }
-        if c == '\n' {
-            line = line.saturating_add(1);
-            start = i + c.len_utf8();
-        }
+impl<'a> Lines<'a> {
+    fn new(text: &'a str) -> Self {
+        Lines { text, at: 0, line: 1, start: 0, column: 1 }
     }
-    let tail = text.get(start..).unwrap_or("");
-    let raw = tail.get(..tail.find('\n').unwrap_or(tail.len())).unwrap_or("");
-    let line_text = raw.strip_suffix('\r').unwrap_or(raw).to_string();
-    let column = u32::try_from(text.get(start..at).unwrap_or("").chars().count()).unwrap_or(u32::MAX).saturating_add(1);
-    (line, column, line_text)
+
+    /// The line, column and (shortened) line text of byte `to`, which is never before the last
+    /// one asked for.
+    fn advance(&mut self, to: usize) -> (u32, u32, String) {
+        let to = to.min(self.text.len());
+        for (i, c) in self.text.get(self.at..to).unwrap_or("").char_indices() {
+            if c == '\n' {
+                self.line = self.line.saturating_add(1);
+                self.start = self.at + i + 1;
+                self.column = 1;
+            } else {
+                self.column = self.column.saturating_add(1);
+            }
+        }
+        self.at = self.at.max(to);
+        let tail = self.text.get(self.start..).unwrap_or("");
+        let raw = tail.split('\n').next().unwrap_or("");
+        let line_text: String = raw.strip_suffix('\r').unwrap_or(raw).chars().take(LINE_TEXT_CHARS).collect();
+        (self.line, self.column, line_text)
+    }
 }
 
 fn hit(at: &Value, layer: u64, frame: u32, line: u32, column: u32, line_text: String) -> Value {
@@ -655,38 +661,47 @@ fn hit(at: &Value, layer: u64, frame: u32, line: u32, column: u32, line_text: St
     v
 }
 
-/// Every non-empty match in every kept script: scenes in order, then library symbols, layers
-/// in stack order, keyframes in order. `at` is `{scene}` or `{symbol}`.
-fn collect(doc: &Document, re: &regex::Regex) -> Vec<Value> {
-    let mut out = Vec::new();
-    let mut take = |at: Value, tl: &anicraft_doc::Timeline| {
+/// Every kept script, scenes in order, then library symbols, layers in stack order, keyframes
+/// in order, with where it is (`{scene}` or `{symbol}`).
+fn each_script(doc: &Document, mut f: impl FnMut(Value, u64, u32, &str) -> bool) {
+    let timelines = doc.scenes.iter().enumerate().map(|(i, sc)| (json!({"scene": i}), &sc.timeline)).chain(doc.library.iter().map(|sym| (json!({"symbol": sym.id.0}), &sym.timeline)));
+    for (at, tl) in timelines {
         for l in &tl.layers {
             for k in &l.keyframes {
                 let Some(src) = k.script.as_ref().and_then(FrameScript::source) else { continue };
-                for m in re.find_iter(&src.text) {
-                    if m.range().is_empty() {
-                        continue;
-                    }
-                    let (line, column, line_text) = line_at(&src.text, m.start());
-                    out.push(hit(&at, l.id.0, k.start, line, column, line_text));
+                if !f(at.clone(), l.id.0, k.start, &src.text) {
+                    return;
                 }
             }
         }
-    };
-    for (i, sc) in doc.scenes.iter().enumerate() {
-        take(json!({"scene": i}), &sc.timeline);
     }
-    for sym in &doc.library {
-        take(json!({"symbol": sym.id.0}), &sym.timeline);
-    }
-    out
+}
+
+/// Every non-empty match in every kept script, at most [`crate::find::MAX_HITS`] of them, and
+/// whether there were more.
+fn collect(doc: &Document, re: &regex::Regex) -> (Vec<Value>, bool) {
+    let mut out = Vec::new();
+    let mut more = false;
+    each_script(doc, |at, layer, frame, text| {
+        let mut lines = Lines::new(text);
+        for m in re.find_iter(text).filter(|m| !m.range().is_empty()) {
+            if out.len() >= crate::find::MAX_HITS {
+                more = true;
+                return false;
+            }
+            let (line, column, line_text) = lines.advance(m.start());
+            out.push(hit(&at, layer, frame, line, column, line_text));
+        }
+        true
+    });
+    (out, more)
 }
 
 fn find(s: &mut Session, p: &Value) -> Result<Value> {
     let re = pattern(p)?;
-    let matches = collect(&s.doc, &re);
+    let (matches, more) = collect(&s.doc, &re);
     let total = matches.len();
-    Ok(json!({"matches": matches, "total": total}))
+    Ok(json!({"matches": matches, "total": total, "more": more}))
 }
 
 /// How many matches `script.replace_all` would change. `None` when `p` is not that query, so a
@@ -694,19 +709,29 @@ fn find(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) fn replace_count(s: &Session, p: &Value) -> Option<usize> {
     p.get("replacement")?.as_str()?;
     let re = pattern(p).ok()?;
-    Some(collect(&s.doc, &re).len())
+    let mut n = 0usize;
+    each_script(&s.doc, |_, _, _, text| {
+        n = n.saturating_add(re.find_iter(text).filter(|m| !m.range().is_empty()).count());
+        true
+    });
+    Some(n)
 }
 
 /// The text a replacement would write, when it actually changes the script. Hits are counted
 /// on the original text: the replacement is not searched again.
-fn rewrite(script: Option<&FrameScript>, re: &regex::Regex, replacement: &str) -> Option<(Language, String, usize)> {
+fn rewrite(script: Option<&FrameScript>, re: &regex::Regex, replacement: &str) -> Option<(Language, Option<String>, usize)> {
     let src = script.and_then(FrameScript::source)?;
     let hits = re.find_iter(&src.text).filter(|m| !m.range().is_empty()).count();
     if hits == 0 {
         return None;
     }
+    // Too long is decided before the text is built: a long replacement times many matches is
+    // never allocated.
+    if hits.saturating_mul(replacement.len()).saturating_add(src.text.len()) > actions::MAX_SOURCE_BYTES.saturating_mul(2) {
+        return Some((src.language, None, hits));
+    }
     let next = re.replace_all(&src.text, regex::NoExpand(replacement)).into_owned();
-    (next != src.text).then_some((src.language, next, hits))
+    (next != src.text).then_some((src.language, Some(next), hits))
 }
 
 fn replace_all(s: &mut Session, p: &Value) -> Result<Value> {
@@ -718,16 +743,20 @@ fn replace_all(s: &mut Session, p: &Value) -> Result<Value> {
     let mut notes: Vec<String> = Vec::new();
     let mut one = |tl: &mut anicraft_doc::Timeline| {
         for layer in &mut tl.layers {
+            // A layer with nothing to replace keeps sharing its frames with the undo history.
+            if !layer.keyframes.iter().any(|k| k.script.as_ref().and_then(FrameScript::source).is_some_and(|src| re.find_iter(&src.text).any(|m| !m.range().is_empty()))) {
+                continue;
+            }
             let layer = Arc::make_mut(layer);
             for key in &mut layer.keyframes {
                 let Some((lang, next, hits)) = rewrite(key.script.as_ref(), &re, replacement) else { continue };
-                if next.len() > actions::MAX_SOURCE_BYTES {
+                let Some(next) = next.filter(|n| n.len() <= actions::MAX_SOURCE_BYTES) else {
                     skipped += 1;
                     if !notes.iter().any(|n| n == "a script would be too long") {
                         notes.push("a script would be too long".into());
                     }
                     continue;
-                }
+                };
                 let key = Arc::make_mut(key);
                 key.script = if next.trim().is_empty() { None } else { Some(FrameScript::Source(Arc::new(SourceScript::new(lang, next)))) };
                 replaced += hits;
