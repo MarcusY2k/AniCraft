@@ -105,6 +105,9 @@
   from the chosen font is found by searching installed fonts, AniCraft now picks that family's
   matching bold or italic face instead of always using its regular face (falling back to regular
   only when the family has no matching face).
+* **Selected and IME composition text is readable in every theme** (#765, reported by JoeBut):
+  highlighted text and Input Method Editor preedit characters in text fields now use the
+  palette's main text colour over the selection highlight instead of the accent colour.
 
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
