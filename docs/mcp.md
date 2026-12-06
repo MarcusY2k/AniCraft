@@ -4,13 +4,67 @@
 MCP client (an AI assistant, an editor, a script) can then open a document, draw, animate,
 look at frames and export through the same commands the app uses.
 
+## Setting it up
+
+You don't run `anicraft-cli mcp` in a terminal: your MCP client starts it as a stdio server, with
+the command and arguments in its server entry. Give that entry the absolute path to the program
+and absolute paths to folders that already exist.
+
+Get the program from an AniCraft checkout. In the checkout's root folder,
+
 ```sh
-anicraft-cli mcp                                    # the AniCraft window you have open, while AI agents are on (below)
-ROOTS="--automation-read-root /work/project --automation-write-root /work/project/renders"
-anicraft-cli mcp --headless $ROOTS                  # a new, empty document
-anicraft-cli mcp scene.anicraft $ROOTS              # open a document
-anicraft-cli mcp --sample $ROOTS                    # the sample animation
+cargo install --path crates/cli --locked
 ```
+
+installs `anicraft-cli` into Cargo's bin folder (`~/.cargo/bin`, `anicraft-cli.exe` on Windows).
+Or build it there with `cargo build --release -p anicraft-cli` and use
+`target/release/anicraft-cli` by its absolute path.
+
+### A document of its own (headless)
+
+The server edits a document of its own, with no window: good for pipelines and batch work. It
+needs both automation roots ([below](#the-two-folders-an-assistant-may-use)), and the assistant
+saves (`file.save`) inside the write root to keep the result. Most clients take a server entry
+like this one:
+
+```json
+{
+  "mcpServers": {
+    "anicraft": {
+      "command": "/path/to/anicraft-cli",
+      "args": ["mcp", "--headless",
+               "--automation-read-root", "/path/to/project",
+               "--automation-write-root", "/path/to/project/renders"]
+    }
+  }
+}
+```
+
+Put a document's path in place of `--headless` to open it at the start, or `--sample` for the
+sample animation; `--plugins <folder>` loads plug-ins.
+
+### The window you have open
+
+Start AniCraft with `--control 9878` (or with `ANICRAFT_CONTROL_PORT=9878` set) and let the client
+start `anicraft-cli mcp --bridge 9878` with both roots. Every edit then appears in the window at
+once and undoes with Ctrl+Z, like your own. `--bridge` prints a notice on stderr that it is
+deprecated ([below](#headless-or-the-older---bridge)); it still works.
+
+```json
+{
+  "mcpServers": {
+    "anicraft": {
+      "command": "C:\\path\\to\\anicraft-cli.exe",
+      "args": ["mcp", "--bridge", "9878",
+               "--automation-read-root", "C:\\path\\to\\project",
+               "--automation-write-root", "C:\\path\\to\\project"]
+    }
+  }
+}
+```
+
+With the suite's `AI-MCP` flag on, plain `anicraft-cli mcp`, with no port and no roots, finds the
+open window by itself instead (next section).
 
 ## AI agents in the open window
 
@@ -107,41 +161,6 @@ older one, which would ignore them.
 
 The server talks MCP's stdio transport: JSON-RPC 2.0, one message per line on stdin and stdout.
 It speaks protocol revisions 2025-06-18, 2025-03-26 and 2024-11-05.
-
-## Connecting a client
-
-With AI agents on in the ArtCraft Launcher there is nothing to set up: the launcher's `ArtCraft`
-entry reaches AniCraft. For a client of your own, or without the launcher, most clients take a
-server entry like this one (use the full path to `anicraft-cli`):
-
-```json
-{
-  "mcpServers": {
-    "anicraft": {
-      "command": "/path/to/anicraft-cli",
-      "args": ["mcp", "/path/to/project/scene.anicraft",
-               "--automation-read-root", "/path/to/project",
-               "--automation-write-root", "/path/to/project"]
-    }
-  }
-}
-```
-
-Without the launcher's switch, the older way to edit live (deprecated): start AniCraft with
-`--control 9878` and use:
-
-```json
-{
-  "mcpServers": {
-    "anicraft": {
-      "command": "C:\\path\\to\\anicraft-cli.exe",
-      "args": ["mcp", "--bridge", "9878",
-               "--automation-read-root", "C:\\path\\to\\project",
-               "--automation-write-root", "C:\\path\\to\\project"]
-    }
-  }
-}
-```
 
 ## Tools
 

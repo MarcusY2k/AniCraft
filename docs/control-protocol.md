@@ -6,7 +6,8 @@ appears in the window at once and undoes with Ctrl+Z, like your own. The status 
 "Remote control on (port N)" while it is open. ADR 0104 records the design.
 
 Most people never speak this protocol themselves: AI assistants reach it through
-`anicraft-cli mcp --bridge <port>` (see `docs/mcp.md`).
+`anicraft-cli mcp --bridge <port>`, which their MCP client starts (`docs/mcp.md` › Setting it up
+has the client entry).
 
 AI agents in the open window (the ArtCraft Launcher's switch, `docs/mcp.md`) don't use this port.
 While the switch names AniCraft, the window serves the same three methods (`hello`, `tools.list`,
