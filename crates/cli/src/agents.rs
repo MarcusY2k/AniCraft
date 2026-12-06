@@ -1,13 +1,14 @@
-//! Agents in the open window (docs/mcp.md): plain `anicraft-cli mcp` with the suite's `AI-MCP`
-//! flag on.
+//! Agents in the open window (docs/mcp.md): plain `anicraft-cli mcp` while agents may use
+//! AniCraft.
 //!
-//! The ArtCraft Launcher's switch (Settings › AI agents) decides whether agents may use AniCraft.
-//! While it names AniCraft, the window serves agents on loopback and publishes where in the
-//! settings folder (craft-libs' `AgentLink`, `src/agents.rs` in the shell). Before every tool call
-//! the shared live client ([`Live`]) reads that file and sends the call to the window, signed in
-//! with the challenge handshake; while AniCraft is closed it follows the closed-app choice (start
-//! AniCraft, work headless, or say so). With the switch off, the calls run headless inside the
-//! automation roots given on the command line.
+//! Without the suite's `AI-MCP` flag, AniCraft's own consent decides (Preferences › Agents › Allow
+//! Agent Control, saved as [`CONNECT_AGENTS`] in [`SETTINGS_FILE`]); with the flag, the ArtCraft
+//! Launcher's switch (craft-libs' `agents_allowed`). While agents may, the window serves them on
+//! loopback and publishes where in the settings folder (craft-libs' `AgentLink`, `src/agents.rs`
+//! in the shell). Before every tool call the shared live client ([`Live`]) reads that file and
+//! sends the call to the window, signed in with the challenge handshake; while AniCraft is closed
+//! it follows the closed-app choice (start AniCraft, work headless, or say so). Otherwise the
+//! calls run headless inside the automation roots given on the command line.
 //!
 //! AniCraft supplies only its own parts: the settings file ([`SETTINGS_FILE`]), its window client
 //! ([`WindowLink`], AniCraft's `tools.call` over the shared control client) and its headless
@@ -37,40 +38,108 @@ pub const SETTINGS_FILE: &str = "agents.json";
 /// The largest settings file read; the settings are a few lines.
 const MAX_SETTINGS: u64 = 64 * 1024;
 
-/// The agent settings saved in `dir`. No file is the defaults. A file that can't be read or isn't
-/// the settings keeps agents out (`allowAgentControl` off), so a damaged file never lets them in
-/// where the person had turned it off; the error says why.
-pub fn read_settings(dir: &Path) -> (AgentSettings, Option<String>) {
-    let path = dir.join(SETTINGS_FILE);
+/// AniCraft's own consent in [`SETTINGS_FILE`], beside the shared settings: without the suite's
+/// `AI-MCP` flag, agents may use the open window while it is on (off by default).
+pub const CONNECT_AGENTS: &str = "connectAgents";
+
+/// What [`SETTINGS_FILE`] holds for AniCraft.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct SavedAgents {
+    /// The shared agent settings.
+    pub settings: AgentSettings,
+    /// AniCraft's own consent ([`CONNECT_AGENTS`]), which counts without the `AI-MCP` flag.
+    pub connect_agents: bool,
+    /// Why the file couldn't be used; agents stay out then.
+    pub problem: Option<String>,
+}
+
+impl SavedAgents {
+    /// Allow Agent Control as the Preferences show it without the flag: AniCraft's own consent,
+    /// with the shared `allowAgentControl` not turned off.
+    pub fn allows(&self) -> bool {
+        self.connect_agents && self.settings.allow_agent_control
+    }
+}
+
+/// The text of the settings file in `dir`; `None` when there is none.
+fn read_settings_text(dir: &Path) -> Result<Option<String>, String> {
     let mut text = String::new();
-    let read = match std::fs::File::open(&path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return (AgentSettings::default(), None),
+    match std::fs::File::open(dir.join(SETTINGS_FILE)) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(e) => Err(e.to_string()),
-        Ok(file) => file
-            .take(MAX_SETTINGS + 1)
-            .read_to_string(&mut text)
-            .map_err(|e| e.to_string())
-            .and_then(|n| if n as u64 > MAX_SETTINGS { Err(format!("longer than {} KiB", MAX_SETTINGS / 1024)) } else { Ok(()) }),
-    };
-    match read.and_then(|()| serde_json::from_str::<AgentSettings>(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())) {
-        Ok(settings) => (settings, None),
-        Err(e) => {
-            let mut closed = AgentSettings::default();
-            closed.allow_agent_control = false;
-            (closed, Some(format!("{}: {e}; agents can't connect until it is fixed", path.display())))
+        Ok(file) => {
+            let n = file.take(MAX_SETTINGS + 1).read_to_string(&mut text).map_err(|e| e.to_string())?;
+            if n as u64 > MAX_SETTINGS { Err(format!("longer than {} KiB", MAX_SETTINGS / 1024)) } else { Ok(Some(text)) }
         }
     }
 }
 
-/// Whether the person lets agents use AniCraft now: with the `AI-MCP` flag, the launcher's switch.
-/// AniCraft had no agent consent of its own before the switch.
-pub fn allowed_now() -> bool {
-    agents_allowed(mcp_flag(), launcher_allows(APP_ID), false)
+/// The agent settings saved in `dir`. No file is the defaults. A file that can't be read or isn't
+/// the settings keeps agents out (`allowAgentControl` and [`CONNECT_AGENTS`] off), so a damaged
+/// file never lets them in where the person had turned it off; the problem says why.
+pub fn read_saved(dir: &Path) -> SavedAgents {
+    let parsed = read_settings_text(dir).and_then(|text| {
+        let Some(text) = text else { return Ok(SavedAgents::default()) };
+        let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+        let settings = serde_json::from_value::<AgentSettings>(value.clone()).map_err(|e| e.to_string())?;
+        let connect_agents = match value.get(CONNECT_AGENTS) {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| format!("{CONNECT_AGENTS} is not true or false"))?,
+        };
+        Ok(SavedAgents { settings, connect_agents, problem: None })
+    });
+    parsed.unwrap_or_else(|e| {
+        let mut closed = AgentSettings::default();
+        closed.allow_agent_control = false;
+        let problem = format!("{}: {e}; agents can't connect until it is fixed", dir.join(SETTINGS_FILE).display());
+        SavedAgents { settings: closed, connect_agents: false, problem: Some(problem) }
+    })
 }
 
-/// What the person allows now, read from AniCraft's settings folder before every call.
+/// [`read_saved`]'s shared settings and problem.
+pub fn read_settings(dir: &Path) -> (AgentSettings, Option<String>) {
+    let saved = read_saved(dir);
+    (saved.settings, saved.problem)
+}
+
+/// Saves Allow Agent Control in `dir`: on turns on AniCraft's own consent and the shared
+/// `allowAgentControl`; off turns off only the consent. The file's other settings stay; a damaged
+/// file is left alone and the error says why.
+pub fn save_allow_agent_control(dir: &Path, on: bool) -> Result<(), String> {
+    let path = dir.join(SETTINGS_FILE);
+    let mut value = match read_settings_text(dir).map_err(|e| format!("{}: {e}", path.display()))? {
+        None => json!({}),
+        Some(text) => serde_json::from_str::<Value>(text.trim_start_matches('\u{feff}')).map_err(|e| format!("{}: {e}", path.display()))?,
+    };
+    let Some(map) = value.as_object_mut() else { return Err(format!("{}: not the agent settings", path.display())) };
+    map.insert(CONNECT_AGENTS.into(), Value::Bool(on));
+    if on {
+        map.insert("allowAgentControl".into(), Value::Bool(true));
+    }
+    let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    let temp = dir.join(format!("{SETTINGS_FILE}.tmp"));
+    std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&temp, text)).and_then(|()| std::fs::rename(&temp, &path)).map_err(|e| {
+        let _ = std::fs::remove_file(&temp);
+        format!("{}: {e}", path.display())
+    })
+}
+
+/// What the person allows now, read from AniCraft's settings folder before every call: with the
+/// `AI-MCP` flag, the launcher's switch; without it, Allow Agent Control (AniCraft's own consent).
 pub fn consent_now(dir: &Path) -> Consent {
-    Consent::new(allowed_now(), read_settings(dir).0)
+    consent_in(dir, mcp_flag(), launcher_allows(APP_ID))
+}
+
+/// [`consent_now`] with the `AI-MCP` flag and the launcher's switch given.
+pub fn consent_in(dir: &Path, mcp_flag: bool, launcher: bool) -> Consent {
+    let saved = read_saved(dir);
+    Consent::new(agents_allowed(mcp_flag, launcher, saved.allows()), saved.settings)
+}
+
+/// Whether plain `mcp` serves the open window, read once when it starts: the `AI-MCP` flag is on
+/// (the launcher's switch then decides each call), or Allow Agent Control is saved on in `dir`.
+pub fn agents_may_be_on(dir: Option<&Path>) -> bool {
+    mcp_flag() || dir.is_some_and(|d| read_saved(d).allows())
 }
 
 /// AniCraft's client for its open window: its `tools.call` over the shared control client, signed
@@ -160,8 +229,8 @@ impl LiveBackend {
 
 /// The live server's instructions: the open window while agents may use it, otherwise a session
 /// of its own.
-pub const LIVE_INSTRUCTIONS: &str = "AniCraft is a 2D animation studio. While AI agents are on in the ArtCraft Launcher \
-(Settings › AI agents), these tools act on the AniCraft window the person has open: every edit appears there immediately \
+pub const LIVE_INSTRUCTIONS: &str = "AniCraft is a 2D animation studio. While the person lets AI agents use AniCraft, \
+these tools act on the AniCraft window the person has open: every edit appears there immediately \
 and can be undone with Ctrl+Z (or edit.undo). Otherwise they act on a document of their own, without a window. Every edit \
 is a command: call anicraft_commands to find one (filter by words such as 'tween' or 'export'), then anicraft_run with its \
 id and params, or anicraft_run_script for several in order. Frames in params are 0-based. Commands act on the current \
