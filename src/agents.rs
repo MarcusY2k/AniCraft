@@ -1,6 +1,6 @@
 //! Agents in the open window (docs/mcp.md): while the person lets them, agents edit this window.
-//! Without the suite's `AI-MCP` flag that is AniCraft's own consent (Preferences › Agents › Allow
-//! Agent Control); with the flag, the ArtCraft Launcher's switch (Settings › AI agents).
+//! Without the suite's `AI-MCP` flag that is AniCraft's own consent (Preferences › Agents › Let AI
+//! agents use this window); with the flag, the ArtCraft Launcher's switch (Settings › AI agents).
 //!
 //! The switch, the control server with its token and challenge sign-in, and the connection file
 //! `anicraft-cli mcp` finds the window by are craft-libs' (`AgentSwitch`, `AgentLink`). AniCraft

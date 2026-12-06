@@ -46,6 +46,8 @@ sample animation; `--plugins <folder>` loads plug-ins.
 ### The window you have open
 
 1. In AniCraft, open Preferences (Settings on macOS) › Agents and turn on **Let AI agents use this window**.
+   With the suite's `AI-MCP` flag on, that page points to the ArtCraft Launcher instead: turn on
+   **Settings › AI agents › Let AI agents use Craft apps** there ([below](#ai-agents-in-the-open-window)).
 2. Register plain `anicraft-cli mcp`, by its absolute path, with no arguments after `mcp`:
 
 ```json
@@ -64,9 +66,10 @@ entry; every edit appears in the window at once and undoes with Ctrl+Z, like you
 section). Turn agents on before the client starts the server: without them, plain `mcp` needs both
 roots and refuses to start (restart the server in the client after turning them on).
 
-The older way still works for now, but is deprecated: start AniCraft with `--control 9878` and let
-the client start `anicraft-cli mcp --bridge 9878` with both roots
-([below](#headless-or-the-older---bridge)).
+Start AniCraft without `--control`: a window started with `--control <port>` serves only that
+port, so plain `mcp` can't find it. That older way still works for now, but is deprecated: start
+AniCraft with `--control 9878` and let the client start `anicraft-cli mcp --bridge 9878` with both
+roots ([below](#headless-or-the-older---bridge)).
 
 ## AI agents in the open window
 

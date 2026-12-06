@@ -89,9 +89,10 @@ pub(crate) enum Command {
     Serve(ServeArgs),
     /// Serve the Model Context Protocol on stdin and stdout, for AI assistants (docs/mcp.md)
     ///
-    /// While you let AI agents use AniCraft (Preferences › Agents › Let AI agents use this window), the tools
-    /// act on the AniCraft window you have open and keep to its agent folders; while AniCraft is
-    /// closed, --when-closed (or its agent settings) decides. Otherwise, and with --headless, a
+    /// While you let AI agents use AniCraft (Preferences › Agents › Let AI agents use this window;
+    /// with the suite's AI-MCP flag, the ArtCraft Launcher's Settings › AI agents), the tools act on
+    /// the AniCraft window you have open and keep to its agent folders; while AniCraft is closed,
+    /// --when-closed (or its agent settings) decides. Otherwise, and with --headless, a
     /// document, --sample or --plugins, they act on a document of their own: both roots are then
     /// required, and an assistant's commands read files only inside the read roots and write only
     /// inside the write root. --bridge is the older way to reach a window started with
@@ -577,13 +578,13 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
             if roots != (true, true) && (roots != (false, false) || !mcp.live()) {
                 return Err(usage_error(
                     "mcp",
-                    "mcp needs both --automation-read-root and --automation-write-root (they are required unless agents are on in AniCraft, Preferences › Agents › Let AI agents use this window, and mcp serves the open window)",
+                    "mcp needs both --automation-read-root and --automation-write-root (they are required unless agents are on and mcp serves the open window: in AniCraft, Preferences › Agents › Let AI agents use this window; with the suite's AI-MCP flag, the ArtCraft Launcher's Settings › AI agents)",
                 ));
             }
             if mcp.when_closed.is_some() && !mcp.live() {
                 return Err(usage_error(
                     "mcp",
-                    "--when-closed is for the open window: it takes no --headless, document, --sample or --plugins, and needs agents on in AniCraft (Preferences › Agents › Let AI agents use this window)",
+                    "--when-closed is for the open window: it takes no --headless, document, --sample or --plugins, and needs agents on (in AniCraft, Preferences › Agents › Let AI agents use this window; with the suite's AI-MCP flag, the ArtCraft Launcher's Settings › AI agents)",
                 ));
             }
             if let Some(target) = &mcp.bridge {
