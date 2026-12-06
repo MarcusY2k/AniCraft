@@ -390,10 +390,10 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
     // too; the command runs once the window is drawn.
     let mut touching = app.s.aids.select_touching;
     let to_about = std::mem::take(&mut app.prefs_to_about);
-    // Agents in the open window: Allow Agent Control without the AI-MCP flag (the launcher's
+    // Agents in the open window: Let AI agents use this window without the AI-MCP flag (the launcher's
     // switch decides with it), saved in the agent settings once the window is drawn.
     #[cfg(not(target_arch = "wasm32"))]
-    let agents_view = crate::remote::agents(app).map(|a| (a.mcp_flag(), a.allow_agent_control(), a.status().port));
+    let agents_view = crate::remote::agents(app).map(|a| (a.mcp_flag(), a.connect_agents_on(), a.status().port));
     #[cfg(not(target_arch = "wasm32"))]
     let mut allow_agents: Option<bool> = None;
     let title = if crate::platform::OS == crate::platform::Os::Mac { tr!("Settings") } else { tr!("Preferences") };
@@ -684,7 +684,7 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                                     ui.add(egui::Label::new(text(Type::Body, tr!("The ArtCraft Launcher's switch decides whether AI agents may use AniCraft (Settings › AI agents)."))).wrap());
                                 } else {
                                     let mut on = allowed;
-                                    crate::theme::checkbox(ui, &mut on, text(Type::Body, tr!("Allow Agent Control")));
+                                    crate::theme::checkbox(ui, &mut on, text(Type::Body, tr!("Let AI agents use this window")));
                                     if on != allowed {
                                         allow_agents = Some(on);
                                     }
@@ -765,9 +765,9 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
     }
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(on) = allow_agents {
-        let saved = crate::remote::agents_mut(app).map(|a| a.set_allow_agent_control(on));
+        let saved = crate::remote::agents_mut(app).map(|a| a.set_connect_agents(on));
         if let Some(Err(e)) = saved {
-            app.status_err(tr!("Allow Agent Control could not be saved: {reason}", reason = e));
+            app.status_err(tr!("Let AI agents use this window could not be saved: {reason}", reason = e));
         }
     }
     if let Some(a) = about_act {

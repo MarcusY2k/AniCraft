@@ -45,7 +45,7 @@ sample animation; `--plugins <folder>` loads plug-ins.
 
 ### The window you have open
 
-1. In AniCraft, open Preferences (Settings on macOS) › Agents and turn on **Allow Agent Control**.
+1. In AniCraft, open Preferences (Settings on macOS) › Agents and turn on **Let AI agents use this window**.
 2. Register plain `anicraft-cli mcp`, by its absolute path, with no arguments after `mcp`:
 
 ```json
@@ -70,7 +70,7 @@ the client start `anicraft-cli mcp --bridge 9878` with both roots
 
 ## AI agents in the open window
 
-Agents may use the open AniCraft window while you let them: **Allow Agent Control** in Preferences ›
+Agents may use the open AniCraft window while you let them: **Let AI agents use this window** in Preferences ›
 Agents. With the suite's `AI-MCP` flag on, the ArtCraft Launcher's switch decides instead
 (**Settings › AI agents › Let AI agents use Craft apps**), and Preferences › Agents says so.
 
@@ -96,9 +96,10 @@ below), in the shared Craft format, with AniCraft's `connectAgents` beside them:
 {"connectAgents": false, "controlPort": 0, "readRoot": "", "writeRoot": "", "whenAppClosed": "launch", "allowAgentControl": true}
 ```
 
-Allow Agent Control turns `connectAgents` on (and `allowAgentControl` with it) and applies at once.
+**Let AI agents use this window** saves `connectAgents` (turning it on also clears an `allowAgentControl`
+veto) and applies at once.
 `controlPort` 0 picks a free port; `readRoot` and `writeRoot` empty use the default agent folder;
-`allowAgentControl` false keeps agents out either way. The other settings apply when AniCraft
+`allowAgentControl` (a separate setting, not on that page) false keeps agents out either way. The other settings apply when AniCraft
 starts. A file that can't be read keeps agents out, and the status bar says why.
 
 `--headless` always works on a document of its own, as do a document, `--sample` and

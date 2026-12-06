@@ -26,9 +26,9 @@ pub struct Agents {
     link: AgentLink,
     switch: AgentSwitch,
     settings: AgentSettings,
-    /// AniCraft's own consent (Allow Agent Control), which counts without the `AI-MCP` flag.
+    /// AniCraft's own consent (Let AI agents use this window), which counts without the `AI-MCP` flag.
     connect_agents: bool,
-    /// The settings folder, where Allow Agent Control is saved.
+    /// The settings folder, where Let AI agents use this window is saved.
     settings_dir: Option<PathBuf>,
     channel: Option<ControlChannel>,
     /// What agent calls may touch now; `None` while the link doesn't run.
@@ -81,22 +81,22 @@ impl Agents {
         self
     }
 
-    /// The suite's `AI-MCP` flag is on: the launcher's switch decides, not Allow Agent Control.
+    /// The suite's `AI-MCP` flag is on: the launcher's switch decides, not Let AI agents use this window.
     pub fn mcp_flag(&self) -> bool {
         self.switch.mcp_flag()
     }
 
-    /// Allow Agent Control, as the Preferences show it without the `AI-MCP` flag.
-    pub fn allow_agent_control(&self) -> bool {
+    /// Let AI agents use this window, as the Preferences show it without the `AI-MCP` flag.
+    pub fn connect_agents_on(&self) -> bool {
         self.connect_agents && self.settings.allow_agent_control
     }
 
-    /// Turns Allow Agent Control on or off and saves it in the settings folder, where
+    /// Turns Let AI agents use this window on or off and saves it in the settings folder, where
     /// `anicraft-cli mcp` reads it; the link follows at the next frame. Nothing changes when it
     /// can't be saved, and the error says why.
-    pub fn set_allow_agent_control(&mut self, on: bool) -> Result<(), String> {
+    pub fn set_connect_agents(&mut self, on: bool) -> Result<(), String> {
         let Some(dir) = self.settings_dir.as_deref() else { return Err(tr!("AniCraft has no settings folder.").to_string()) };
-        cli_agents::save_allow_agent_control(dir, on)?;
+        cli_agents::save_connect_agents(dir, on)?;
         let saved = cli_agents::read_saved(dir);
         self.settings = saved.settings;
         self.connect_agents = saved.connect_agents;
@@ -112,7 +112,7 @@ impl Agents {
     /// Brings the link in line with the switch and the settings: the control server starts, moves
     /// or stops, and the agent folders are opened again when something changed.
     pub fn sync(&mut self, ctx: &egui::Context) {
-        // Without the AI-MCP flag, AniCraft's own consent (Allow Agent Control) lets agents in.
+        // Without the AI-MCP flag, AniCraft's own consent (Let AI agents use this window) lets agents in.
         let allowed = self.switch.allows(self.connect_agents);
         let update = self.link.sync(allowed.then_some(&self.settings), &WindowHost::of(ctx));
         if update.stopped {

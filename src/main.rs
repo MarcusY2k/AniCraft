@@ -268,8 +268,8 @@ fn run(attempt: startup::Attempt, file: Option<&Path>, shot: Option<PathBuf>, op
             if let Some(port) = control {
                 remote::start(&mut a, &cc.egui_ctx, port);
             } else if agents_allowed_here {
-                // Otherwise agents reach the window while the person lets them (Allow Agent
-                // Control, or the launcher's switch with the AI-MCP flag; src/agents.rs);
+                // Otherwise agents reach the window while the person lets them ("Let AI agents
+                // use this window", or the launcher's switch with the AI-MCP flag; src/agents.rs);
                 // `--control` manages the connection itself, as before.
                 remote::start_agents(&mut a, &cc.egui_ctx);
             }

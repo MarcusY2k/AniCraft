@@ -2,8 +2,8 @@
 
 ## Unreleased
 
-* **Agents in the open window without the launcher.** Preferences › Agents › **Allow Agent
-  Control** (off until you turn it on) lets agents edit the AniCraft window you have open through
+* **Agents in the open window without the launcher.** Preferences › Agents › **Let AI agents
+  use this window** (off until you turn it on) lets agents edit the AniCraft window you have open through
   plain `anicraft-cli mcp`, as the launcher's switch does with the suite's `AI-MCP` flag: the
   same loopback link, token and agent folders. With the flag the launcher's switch still decides.
   `--control` with `mcp --bridge` still works for now (deprecated). docs/mcp.md now starts with

@@ -490,7 +490,7 @@ pub fn status_bar(app: &mut App, ui: &mut egui::Ui) {
                     .on_hover_text(tr!("An assistant can edit this document through a control port on this computer. Its edits appear here at once and undo like your own. Started with --control; close AniCraft to turn it off."));
                 ui.add_space(12.0);
             }
-            // Agents in the open window (Allow Agent Control, or the launcher's switch with the
+            // Agents in the open window (Let AI agents use this window, or the launcher's switch with the
             // AI-MCP flag): in view while they can edit it, and when they can't although they are
             // allowed, with why.
             #[cfg(not(target_arch = "wasm32"))]

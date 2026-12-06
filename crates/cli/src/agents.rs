@@ -54,7 +54,7 @@ pub struct SavedAgents {
 }
 
 impl SavedAgents {
-    /// Allow Agent Control as the Preferences show it without the flag: AniCraft's own consent,
+    /// Let AI agents use this window as the Preferences show it without the flag: AniCraft's own consent,
     /// with the shared `allowAgentControl` not turned off.
     pub fn allows(&self) -> bool {
         self.connect_agents && self.settings.allow_agent_control
@@ -102,10 +102,10 @@ pub fn read_settings(dir: &Path) -> (AgentSettings, Option<String>) {
     (saved.settings, saved.problem)
 }
 
-/// Saves Allow Agent Control in `dir`: on turns on AniCraft's own consent and the shared
+/// Saves Let AI agents use this window in `dir`: on turns on AniCraft's own consent and the shared
 /// `allowAgentControl`; off turns off only the consent. The file's other settings stay; a damaged
 /// file is left alone and the error says why.
-pub fn save_allow_agent_control(dir: &Path, on: bool) -> Result<(), String> {
+pub fn save_connect_agents(dir: &Path, on: bool) -> Result<(), String> {
     let path = dir.join(SETTINGS_FILE);
     let mut value = match read_settings_text(dir).map_err(|e| format!("{}: {e}", path.display()))? {
         None => json!({}),
@@ -125,7 +125,7 @@ pub fn save_allow_agent_control(dir: &Path, on: bool) -> Result<(), String> {
 }
 
 /// What the person allows now, read from AniCraft's settings folder before every call: with the
-/// `AI-MCP` flag, the launcher's switch; without it, Allow Agent Control (AniCraft's own consent).
+/// `AI-MCP` flag, the launcher's switch; without it, Let AI agents use this window (AniCraft's own consent).
 pub fn consent_now(dir: &Path) -> Consent {
     consent_in(dir, mcp_flag(), launcher_allows(APP_ID))
 }
@@ -137,7 +137,7 @@ pub fn consent_in(dir: &Path, mcp_flag: bool, launcher: bool) -> Consent {
 }
 
 /// Whether plain `mcp` serves the open window, read once when it starts: the `AI-MCP` flag is on
-/// (the launcher's switch then decides each call), or Allow Agent Control is saved on in `dir`.
+/// (the launcher's switch then decides each call), or Let AI agents use this window is saved on in `dir`.
 pub fn agents_may_be_on(dir: Option<&Path>) -> bool {
     mcp_flag() || dir.is_some_and(|d| read_saved(d).allows())
 }

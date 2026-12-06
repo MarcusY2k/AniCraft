@@ -34,7 +34,7 @@ struct Port {
     file: Option<PathBuf>,
 }
 
-/// Agents may edit this window while the person lets them (Allow Agent Control, or the launcher's
+/// Agents may edit this window while the person lets them (Let AI agents use this window, or the launcher's
 /// switch with the `AI-MCP` flag); the link keeps its token and connection file in the settings
 /// folder.
 pub fn start_agents(app: &mut App, ctx: &egui::Context) {
@@ -93,7 +93,7 @@ pub fn agents(app: &App) -> Option<&crate::agents::Agents> {
     app.remote.as_ref().and_then(|r| r.agents.as_ref())
 }
 
-/// [`agents`], to change Allow Agent Control.
+/// [`agents`], to change Let AI agents use this window.
 pub fn agents_mut(app: &mut App) -> Option<&mut crate::agents::Agents> {
     app.remote.as_mut().and_then(|r| r.agents.as_mut())
 }

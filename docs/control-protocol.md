@@ -9,7 +9,7 @@ Most people never speak this protocol themselves: AI assistants reach it through
 `anicraft-cli mcp --bridge <port>`, which their MCP client starts; it still works for now, but plain
 `anicraft-cli mcp` with agents on replaces it (`docs/mcp.md` › Setting it up).
 
-AI agents in the open window (Preferences › Agents › Allow Agent Control, or the ArtCraft
+AI agents in the open window (Preferences › Agents › Let AI agents use this window, or the ArtCraft
 Launcher's switch with the suite's `AI-MCP` flag; `docs/mcp.md`) don't use this port. While agents
 are on, the window serves the same three methods (`hello`, `tools.list`,
 `tools.call`) on a server of craft-libs' (`craft_automation::server`): a token kept in

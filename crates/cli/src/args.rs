@@ -89,7 +89,7 @@ pub(crate) enum Command {
     Serve(ServeArgs),
     /// Serve the Model Context Protocol on stdin and stdout, for AI assistants (docs/mcp.md)
     ///
-    /// While you let AI agents use AniCraft (Preferences › Agents › Allow Agent Control), the tools
+    /// While you let AI agents use AniCraft (Preferences › Agents › Let AI agents use this window), the tools
     /// act on the AniCraft window you have open and keep to its agent folders; while AniCraft is
     /// closed, --when-closed (or its agent settings) decides. Otherwise, and with --headless, a
     /// document, --sample or --plugins, they act on a document of their own: both roots are then
@@ -453,15 +453,15 @@ pub(crate) struct McpArgs {
     /// --plugins was given on the command line (not only ANICRAFT_PLUGINS): set by `parse`.
     #[arg(skip)]
     pub(crate) plugins_given: bool,
-    /// Agents may be on for AniCraft when this run started (the AI-MCP flag, or Allow Agent
-    /// Control saved on): set by `parse`.
+    /// Agents may be on for AniCraft when this run started (the AI-MCP flag, or "Let AI
+    /// agents use this window" saved on): set by `parse`.
     #[arg(skip)]
     pub(crate) agents_on: bool,
 }
 
 impl McpArgs {
     /// Whether this run serves the open window while agents may use AniCraft (the shared live
-    /// client): agents may be on (the suite's AI-MCP flag, or Allow Agent Control saved on in
+    /// client): agents may be on (the suite's AI-MCP flag, or Let AI agents use this window saved on in
     /// AniCraft) and nothing asks for a document of its own.
     pub(crate) fn live(&self) -> bool {
         let own_document = self.headless || self.bridge.is_some() || self.document.file.is_some() || self.document.sample || self.plugins_given;
@@ -577,13 +577,13 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Cli, clap::Error> {
             if roots != (true, true) && (roots != (false, false) || !mcp.live()) {
                 return Err(usage_error(
                     "mcp",
-                    "mcp needs both --automation-read-root and --automation-write-root (they are required unless agents are on in AniCraft, Preferences › Agents › Allow Agent Control, and mcp serves the open window)",
+                    "mcp needs both --automation-read-root and --automation-write-root (they are required unless agents are on in AniCraft, Preferences › Agents › Let AI agents use this window, and mcp serves the open window)",
                 ));
             }
             if mcp.when_closed.is_some() && !mcp.live() {
                 return Err(usage_error(
                     "mcp",
-                    "--when-closed is for the open window: it takes no --headless, document, --sample or --plugins, and needs agents on in AniCraft (Preferences › Agents › Allow Agent Control)",
+                    "--when-closed is for the open window: it takes no --headless, document, --sample or --plugins, and needs agents on in AniCraft (Preferences › Agents › Let AI agents use this window)",
                 ));
             }
             if let Some(target) = &mcp.bridge {

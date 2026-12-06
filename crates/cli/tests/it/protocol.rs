@@ -201,7 +201,7 @@ fn settings_dir(dir: &std::path::Path) -> std::path::PathBuf {
     }
 }
 
-/// Without the AI-MCP flag, Allow Agent Control saved on in AniCraft lets plain `mcp` start
+/// Without the AI-MCP flag, Let AI agents use this window saved on in AniCraft lets plain `mcp` start
 /// without roots and serve the open window: with AniCraft closed (and the closed-app choice
 /// "say so") a call says AniCraft isn't running, rather than the start being refused.
 #[test]
