@@ -1,8 +1,8 @@
 //! Agents in the open window (docs/mcp.md): plain `anicraft-cli mcp` while agents may use
 //! AniCraft.
 //!
-//! Without the suite's `AI-MCP` flag, AniCraft's own consent decides (Preferences › Agents › Allow
-//! Agent Control, saved as [`CONNECT_AGENTS`] in [`SETTINGS_FILE`]); with the flag, the ArtCraft
+//! Without the suite's `AI-MCP` flag, AniCraft's own consent decides (Preferences › Agents › Let AI
+//! agents use this window, saved as [`CONNECT_AGENTS`] in [`SETTINGS_FILE`]); with the flag, the ArtCraft
 //! Launcher's switch (craft-libs' `agents_allowed`). While agents may, the window serves them on
 //! loopback and publishes where in the settings folder (craft-libs' `AgentLink`, `src/agents.rs`
 //! in the shell). Before every tool call the shared live client ([`Live`]) reads that file and
@@ -116,7 +116,14 @@ pub fn save_connect_agents(dir: &Path, on: bool) -> Result<(), String> {
     if on {
         map.insert("allowAgentControl".into(), Value::Bool(true));
     }
+    // What is written must read back as the settings, or Preferences would show the old state
+    // with no error: a value of the wrong kind or a file grown past the limit is refused here
+    // and the file stays as it was.
+    serde_json::from_value::<AgentSettings>(value.clone()).map_err(|e| format!("{}: {e}", path.display()))?;
     let text = serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?;
+    if text.len() as u64 > MAX_SETTINGS {
+        return Err(format!("{}: would be longer than {} KiB", path.display(), MAX_SETTINGS / 1024));
+    }
     let temp = dir.join(format!("{SETTINGS_FILE}.tmp"));
     std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&temp, text)).and_then(|()| std::fs::rename(&temp, &path)).map_err(|e| {
         let _ = std::fs::remove_file(&temp);
@@ -271,6 +278,41 @@ mod tests {
         std::fs::write(dir.join(SETTINGS_FILE), r#"{"writeRoot": "/somewhere"}"#).unwrap();
         let (saved, problem) = read_settings(&dir);
         assert!(saved.allow_agent_control && saved.write_root == "/somewhere" && problem.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// AniCraft's own consent is off until the person turns it on: a file without
+    /// `connectAgents` (one the launcher or an older AniCraft wrote) keeps agents out of the
+    /// window, whatever else it holds; saving it on lets them in.
+    #[test]
+    fn a_missing_consent_is_off() {
+        let dir = std::env::temp_dir().join(format!("anicraft-agent-consent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        assert!(!read_saved(&dir).allows());
+        std::fs::write(dir.join(SETTINGS_FILE), r#"{"controlPort": 9878, "allowAgentControl": true}"#).unwrap();
+        assert!(!read_saved(&dir).allows() && !consent_in(&dir, false, false).allowed);
+        save_connect_agents(&dir, true).unwrap();
+        assert!(read_saved(&dir).allows() && consent_in(&dir, false, false).allowed);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Saving the consent refuses a file it would leave unreadable, and leaves it as it was.
+    #[test]
+    fn saving_the_consent_keeps_a_file_it_cannot_fix() {
+        let dir = std::env::temp_dir().join(format!("anicraft-agent-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wrong_kind = r#"{"controlPort": "bad"}"#;
+        std::fs::write(dir.join(SETTINGS_FILE), wrong_kind).unwrap();
+        assert!(save_connect_agents(&dir, true).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), wrong_kind);
+        // Compact on disk, but past the limit once written out again.
+        let grows = format!(r#"{{"other": [{}]}}"#, ["0"; 20_000].join(","));
+        assert!(grows.len() as u64 <= MAX_SETTINGS);
+        std::fs::write(dir.join(SETTINGS_FILE), &grows).unwrap();
+        assert!(save_connect_agents(&dir, true).is_err());
+        assert_eq!(std::fs::read_to_string(dir.join(SETTINGS_FILE)).unwrap(), grows);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
