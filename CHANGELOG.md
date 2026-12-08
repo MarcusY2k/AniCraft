@@ -9,7 +9,10 @@
   editable Classic Tween or Hold Keyframes. Circle and Spiral Arrays can create
   editable Motion Tweens with independent property and path easing. Preview
   edits have their own Undo/Redo, and each commit is one document undo step.
-
+* **Run-only `--theme` and `--scale` are no longer saved by unrelated preference writes** (#800).
+  Starting AniCraft with `--theme` or `--scale` now keeps your previously saved theme and
+  interface scale on disk when other settings (recent files, brushes, workspaces, rulers,
+  preferences) are saved; only choosing a theme or scale in Preferences replaces the saved value.
 * **Opening Lottie animations** (backlog P-062, ADR 0146; a user request). **File › Open…**
   opens a Lottie `.json` or dotLottie `.lottie` file as a new, unsaved document (`file.open`):
   layers in their order with their names and the frames they show, shapes with their fills,
@@ -79,6 +82,11 @@
     reported.
   * On the HTML page a Stream sound that doesn't loop now stops after its repeats, as it does
     everywhere else, instead of looping to the end of its span.
+* **BMP, WebP and GIF bitmap import** (backlog P-037). **File › Import › Import to Stage…**
+  (`file.import`), **Import to Library…** (`file.import_to_library`), drag-and-drop (`file.drop`)
+  and the file dialogs now read `.bmp`, `.webp` and `.gif` images in addition to PNG and JPEG,
+  converting them losslessly to PNG in the document (first frame only for animated GIF and WebP;
+  **Import Video…** still imports an animated GIF's frames through ffmpeg).
 * **Curves on either side of a crossing line stay independent** (#749): dragging a curve handle or
   bending a curve at a junction where three or more edges meet (such as a straight line crossing a
   curve) no longer turns the opposite curve's handle; smooth two-edge anchors still couple as before.
