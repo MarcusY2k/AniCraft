@@ -1364,11 +1364,13 @@ impl App {
         }
         let mut p = self.prefs.clone();
         if let Some(t) = theme {
+            p.preserve_theme_for_run();
             p.theme = t;
             p.theme_file = None;
             p.theme_follows_system = Some(false);
         }
         if let Some(file) = theme_file {
+            p.preserve_theme_for_run();
             // The file's folder is the themes folder for this run.
             self.themes_dir = file.parent().map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d.to_path_buf() });
             self.themes = self.themes_dir.as_deref().map(crate::theme_file::Library::scan).unwrap_or_default();
@@ -1376,7 +1378,10 @@ impl App {
             p.theme = self.themes.get(p.theme_file.as_deref().unwrap_or("")).and_then(|e| e.theme.as_ref().ok()).map_or(theme::Palette::Graphite, |t| t.base);
             p.theme_follows_system = Some(false);
         }
-        p.ui_scale = scale.unwrap_or(p.ui_scale);
+        if let Some(s) = scale {
+            p.preserve_scale_for_run();
+            p.ui_scale = s;
+        }
         self.prefs = p.sanitized();
         self.apply_prefs(ctx);
     }
@@ -1452,9 +1457,15 @@ impl App {
     }
 
     pub fn set_prefs(&mut self, ctx: &egui::Context, p: prefs::Prefs) {
-        let p = p.sanitized();
+        let mut p = p.sanitized();
         if p == self.prefs {
             return;
+        }
+        if p.theme != self.prefs.theme || p.theme_file != self.prefs.theme_file || p.theme_follows_system != self.prefs.theme_follows_system {
+            p.commit_theme();
+        }
+        if p.ui_scale != self.prefs.ui_scale {
+            p.commit_scale();
         }
         self.prefs = p;
         self.apply_prefs(ctx);
@@ -4367,8 +4378,8 @@ impl App {
             "file.export_lottie" => Some((tr_noop!("Export Lottie animation (JSON, for web and apps)"), "path", "animation.json".to_string())),
             "file.export_html" => Some((tr_noop!("Export HTML canvas (one web page)"), "path", "movie.html".to_string())),
             "file.export_audio" => Some((tr_noop!("Export audio (the movie's soundtrack as a WAV)"), "path", "soundtrack.wav".to_string())),
-            "file.import_to_library" => Some((tr_noop!("Import to library (WAV, OGG or MP3 sound; PNG or JPEG image)"), "path", "sound.wav".to_string())),
-            "file.import" => Some((tr_noop!("Import to stage (SVG, PNG, JPEG or PSD; WAV, OGG or MP3 onto a new layer)"), "path", "drawing.svg".to_string())),
+            "file.import_to_library" => Some((tr_noop!("Import to library (WAV, OGG or MP3 sound; PNG, JPEG, BMP, WebP or GIF image)"), "path", "sound.wav".to_string())),
+            "file.import" => Some((tr_noop!("Import to stage (SVG, PNG, JPEG, BMP, WebP, GIF or PSD; WAV, OGG or MP3 onto a new layer)"), "path", "drawing.svg".to_string())),
             // A video, read by the ffmpeg on this computer (ADR 0116); or another file for the
             // active layer's reference video.
             "file.import_video" => Some((tr_noop!("Import video (frames in the document, or a reference layer for tracing)"), "path", "video.mp4".to_string())),
