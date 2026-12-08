@@ -625,14 +625,18 @@ impl<'a> Layout<'a> {
             (SymbolKind::Graphic, LoopMode::Loop) => self.looped(tl, g, (first + (pa - start)) % len, n, len, enters, gain, depth),
             (SymbolKind::Graphic, LoopMode::PlayOnce) => {
                 // Plays to its last frame, then holds it.
-                let lf = (first + (pa - start)).min(len - 1);
-                let run = (len - lf).min(n);
-                self.timeline(tl, child(lf, run, true, enters, g), depth + 1);
-                if n > run {
-                    self.timeline(tl, child(len - 1, n - run, false, false, g + run), depth + 1);
+                let pos = first.min(len - 1).saturating_add(pa - start);
+                if pos < len {
+                    let run = (len - pos).min(n);
+                    self.timeline(tl, child(pos, run, true, enters, g), depth + 1);
+                    if n > run {
+                        self.timeline(tl, child(len - 1, n - run, false, false, g + run), depth + 1);
+                    }
+                } else {
+                    self.timeline(tl, child(len - 1, n, false, false, g), depth + 1);
                 }
             }
-            (SymbolKind::Graphic, LoopMode::SingleFrame) => self.timeline(tl, child(first.min(len - 1), n, false, enters, g), depth + 1),
+            (SymbolKind::Graphic, LoopMode::SingleFrame) => self.timeline(tl, child(first.min(len - 1), n, false, pa == start && enters, g), depth + 1),
             (SymbolKind::MovieClip, _) => {
                 // Carried on across keyframes that hold the same instance: it plays on from where
                 // it appeared, and each frame it reaches is entered (unless this stretch joins
