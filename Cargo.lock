@@ -1463,7 +1463,7 @@ checksum = "417bef24afe1460300965a25ff4a24b8b45ad011948302ec221e8a0a81eb2c79"
 [[package]]
 name = "cpal"
 version = "0.18.2"
-source = "git+https://github.com/storytold/cpal?rev=46a1628163deed5c3304e042897cf061df6e6ab1#46a1628163deed5c3304e042897cf061df6e6ab1"
+source = "git+https://github.com/storytold/cpal?rev=a75dc0d8110096ce65e925647a25bf90e7943047#a75dc0d8110096ce65e925647a25bf90e7943047"
 dependencies = [
  "alsa",
  "block2 0.6.2",
