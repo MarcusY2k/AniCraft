@@ -425,9 +425,7 @@ pub(crate) fn opposite_handle(els: &[Arc<Element>], el: &Element, raw: bool, old
     if edges.len() != 2 {
         return None;
     }
-    let mut found = edges.into_iter().filter(|f| !rawgeom::same_edge(f, &dragged, tol) && !f.line && rawgeom::smooth_at(a, h, f.c[1]));
-    let f = found.next()?;
-    found.next().is_none().then_some(f)
+    edges.into_iter().find(|f| !rawgeom::same_edge(f, &dragged, tol) && !f.line && rawgeom::smooth_at(a, h, f.c[1]))
 }
 
 fn move_handle(s: &mut Session, p: &Value) -> Result<Value> {
