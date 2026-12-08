@@ -422,7 +422,9 @@ pub(crate) fn opposite_handle(els: &[Arc<Element>], el: &Element, raw: bool, old
     }
     let edges = rawgeom::distinct_edges(rawgeom::edges_at(&subs, a, tol), tol);
     // Only a two-edge anchor can be a smooth pair; a junction keeps each edge's handle independent.
-    if edges.len() != 2 {
+    // The dragged edge must be one of the two: a handle on an edge that `subpaths` truncated would
+    // otherwise take another edge as its partner, or miss the junction.
+    if edges.len() != 2 || !edges.iter().any(|f| rawgeom::same_edge(f, &dragged, tol)) {
         return None;
     }
     edges.into_iter().find(|f| !rawgeom::same_edge(f, &dragged, tol) && !f.line && rawgeom::smooth_at(a, h, f.c[1]))
