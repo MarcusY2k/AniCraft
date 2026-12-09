@@ -87,6 +87,9 @@
   and the file dialogs now read `.bmp`, `.webp` and `.gif` images in addition to PNG and JPEG,
   converting them losslessly to PNG in the document (first frame only for animated GIF and WebP;
   **Import Video…** still imports an animated GIF's frames through ffmpeg).
+* **Curves on either side of a crossing line stay independent** (#749): dragging a curve handle or
+  bending a curve at a junction where three or more edges meet (such as a straight line crossing a
+  curve) no longer turns the opposite curve's handle; smooth two-edge anchors still couple as before.
 * **Layer effects and the Frame Picker** (M7, ADR 0141; backlog P-026 and P-027; #464, #60,
   #452, #656). Both follow first versions by DadStay in outside PR #619, rebuilt.
   * **A colour effect, a blend mode and filters on a layer or on a keyframe.** Properties ›
