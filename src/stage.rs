@@ -963,6 +963,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         app.path_pick = None;
         app.status_ok(tr!("Attach to Path cancelled."));
     }
+    let mut pieces_hint_set = false;
     if resp.clicked()
         && !paused
         && let Some(p) = resp.interact_pointer_pos() {
@@ -1027,6 +1028,9 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 Tool::Select | Tool::Transform if !panning && hint_at(p).is_none() => {
                     app.bone_sel = None;
                     app.run("element.pick", json!({"x": sp.x, "y": sp.y, "add": shift}));
+                    if app.tool == Tool::Select && !shift {
+                        pieces_hint_set = pieces_hint(app, sp, zoom);
+                    }
                 }
                 // Nothing (freehand), a polygon's corner, or the Magic Wand (ADR 0142).
                 Tool::Lasso if !panning => crate::lasso::click(app, to_v(sp), xf, shift, multi),
@@ -1063,7 +1067,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     {
         commit_text(app);
         let sp = to_stage(p);
-        let slop = 3.0 / zoom.max(1e-3);
+        let slop = double_click_slop(zoom);
         if !open_text_at(app, sp, slop) {
             match app.s.hit_test(to_v(sp), slop) {
                 // A symbol instance (ADR 0045), a group (ADR 0073) or a drawing object (ADR 0080)
@@ -1177,11 +1181,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             // The stage's size in pixels: a change brings a GPU retry forward (ADR 0092).
             let size = ((vis.width() * ppp).round() as u32, (vis.height() * ppp).round() as u32);
             if let Some(n) = app.stage_cache.gpu.sync(app.prefs.stage_renderer, svc, ui.ctx(), size) {
-                let text = crate::gpu_stage::notice_text(&n);
-                match n {
-                    crate::gpu_stage::Notice::Back => app.status_ok(text),
-                    crate::gpu_stage::Notice::Stopped { .. } => app.status_err(text),
-                }
+                show_gpu_notice(app, &n, pieces_hint_set);
             }
         }
         // Jobs are keyed by who draws them, so a renderer switch re-renders (old tiles stand in).
@@ -2076,6 +2076,55 @@ fn select_press(app: &mut App, sp: Pos2, shift: bool, corner: bool, copy: bool, 
             Drag::SnapMove { start: sp, applied: egui::Vec2::ZERO }
         }
         None => Drag::Marquee { start: sp, cur: sp },
+    }
+}
+
+/// Stage-space hit slop for the Selection tool's double-click (3 screen points at the current zoom).
+fn double_click_slop(zoom: f32) -> f32 {
+    3.0 / zoom.max(1e-3)
+}
+
+/// The first time a click with the Selection tool takes one piece of raw artwork that has others
+/// joined to it (a fill and its outline, or one side of a rectangle's outline), the status bar
+/// says they are separate pieces and that a double-click takes them all (#343, P-017). Once: a
+/// preference remembers that it was said. Returns true when the hint was set this call.
+fn pieces_hint(app: &mut App, sp: Pos2, zoom: f32) -> bool {
+    if app.prefs.pieces_hint_shown {
+        return false;
+    }
+    let picked = app.s.selected_elements();
+    let [(layer, el)] = picked.as_slice() else { return false };
+    // `element.pick` uses a fixed tolerance of 2, whereas a double-click hit-tests with
+    // `double_click_slop(zoom)`. At high zoom a click can pick a piece that a double-click at
+    // the same point would miss (or hit another piece under); don't promise what won't work.
+    if app.s.hit_test(to_v(sp), double_click_slop(zoom)) != Some((*layer, el.id)) {
+        return false;
+    }
+    if app.s.connected_pieces(*layer, el.id).len() < 2 {
+        return false;
+    }
+    app.status_ok(tr!("Selected one piece: a fill and its outline, and lines that meet, are separate pieces. Double-click to select the pieces joined to it"));
+    app.prefs.pieces_hint_shown = true;
+    // A failed save shows its error in place of the hint: a later click may say it again.
+    if !app.save_prefs() {
+        app.prefs.pieces_hint_shown = false;
+        return false;
+    }
+    true
+}
+
+/// Reports a GPU stage notice in the status bar. Because the status bar draws before the stage,
+/// a notice fired in the same `show` call as `pieces_hint` replaces the hint before the user can
+/// see it; roll back `pieces_hint_shown` so a later click can still say it.
+fn show_gpu_notice(app: &mut App, notice: &crate::gpu_stage::Notice, pieces_hint_set: bool) {
+    if pieces_hint_set && app.prefs.pieces_hint_shown {
+        app.prefs.pieces_hint_shown = false;
+        let _ = app.save_prefs();
+    }
+    let text = crate::gpu_stage::notice_text(notice);
+    match notice {
+        crate::gpu_stage::Notice::Back => app.status_ok(text),
+        crate::gpu_stage::Notice::Stopped { .. } => app.status_err(text),
     }
 }
 
@@ -6378,6 +6427,106 @@ mod pointer_tests {
         let origin = app.stage_cache.canvas.center() + app.view.pan - size * app.view.zoom * 0.5;
         let zoom = app.view.zoom;
         (app, ctx, move |x, y| origin + vec2(x, y) * zoom)
+    }
+
+    /// #343 (P-017): the first click that takes one piece of raw artwork with others joined to it
+    /// says in the status bar that a double-click takes them all; later clicks don't say it again,
+    /// and a click on artwork that is one piece never says it.
+    #[test]
+    fn the_first_click_on_one_raw_piece_says_a_double_click_takes_the_rest() {
+        let (mut app, ctx, at) = scene();
+        let mut t = 1.0;
+        // A click, well apart from the one before so it is never a double-click.
+        let mut click = |app: &mut App, p: Pos2| {
+            t += 2.0;
+            run_frame(&ctx, app, t, vec![Event::PointerMoved(p)]);
+            run_frame(&ctx, app, t + 0.05, vec![button(p, true)]);
+            run_frame(&ctx, app, t + 0.1, vec![button(p, false)]);
+            run_frame(&ctx, app, t + 0.15, Vec::new());
+        };
+        let said = |app: &App| app.status.as_ref().is_some_and(|s| s.text.contains("Double-click"));
+        assert!(!app.prefs.pieces_hint_shown);
+        // A drawing object is one piece: no hint.
+        app.run("draw.rect", json!({"x": 400, "y": 300, "w": 60, "h": 40, "fill": "#00ff00", "stroke": "#000000", "stroke_width": 3, "object": true}));
+        app.run("edit.deselect", json!({}));
+        app.status = None;
+        click(&mut app, at(430.0, 320.0));
+        assert_eq!(app.s.selection.len(), 1, "the object is selected");
+        assert!(!said(&app) && !app.prefs.pieces_hint_shown, "one piece: nothing to say");
+        // The raw rectangle's fill alone: the hint, once.
+        click(&mut app, at(200.0, 160.0));
+        assert_eq!(app.s.selection.len(), 1, "a click takes the fill alone");
+        assert!(said(&app), "the hint: {:?}", app.status.as_ref().map(|s| &s.text));
+        assert!(app.prefs.pieces_hint_shown);
+        app.status = None;
+        app.run("edit.deselect", json!({}));
+        click(&mut app, at(200.0, 160.0));
+        assert!(!said(&app), "said once only");
+    }
+
+    /// #343 (P-017): at high zoom, `element.pick` (fixed tolerance 2) can pick a raw outline side
+    /// at a point where the double-click slop misses it (or hits the fill underneath). The hint
+    /// stays quiet there and waits for a click a double-click would match.
+    #[test]
+    fn pieces_hint_waits_when_double_click_slop_would_miss_at_high_zoom() {
+        let (mut app, ctx, _) = scene();
+        let size = vec2(app.s.doc.stage.width as f32, app.s.doc.stage.height as f32);
+        app.view.zoom = 10.0;
+        // Centre the view on the top edge of the raw rectangle (x: 100..300, y: 100, stroke 3).
+        app.view.pan = (size * 0.5 - vec2(200.0, 100.0)) * app.view.zoom;
+        run_frame(&ctx, &mut app, 0.5, Vec::new());
+        let ppp = ctx.pixels_per_point();
+        let raw = app.stage_cache.canvas.center() + app.view.pan - size * app.view.zoom * 0.5;
+        let origin = pos2((raw.x * ppp).round() / ppp, (raw.y * ppp).round() / ppp);
+        let zoom = app.view.zoom;
+        let at = move |x: f32, y: f32| origin + vec2(x, y) * zoom;
+        let mut t = 1.0;
+        let mut click = |app: &mut App, p: Pos2| {
+            t += 2.0;
+            run_frame(&ctx, app, t, vec![Event::PointerMoved(p)]);
+            run_frame(&ctx, app, t + 0.05, vec![button(p, true)]);
+            run_frame(&ctx, app, t + 0.1, vec![button(p, false)]);
+            run_frame(&ctx, app, t + 0.15, Vec::new());
+        };
+        let said = |app: &App| app.status.as_ref().is_some_and(|s| s.text.contains("Double-click"));
+        // 2.5 stage units outside the top edge: inside `element.pick` (1.5 + 2.0), outside
+        // `double_click_slop(10.0)` (1.5 + 0.3).
+        assert!(app.s.hit_test(Vec2::new(200.0, 97.5), double_click_slop(zoom)).is_none());
+        click(&mut app, at(200.0, 97.5));
+        assert_eq!(app.s.selection.len(), 1, "element.pick still selects the outline side");
+        assert!(!said(&app) && !app.prefs.pieces_hint_shown, "double-click would miss: no hint");
+        // 2.5 stage units inside the top edge: `element.pick` takes the outline side, while
+        // `double_click_slop` misses the outline and hits the fill underneath (a different piece).
+        app.run("edit.deselect", json!({}));
+        click(&mut app, at(200.0, 102.5));
+        assert_eq!(app.s.selection.len(), 1, "element.pick selects the outline side");
+        assert!(!said(&app) && !app.prefs.pieces_hint_shown, "double-click would hit a different piece: no hint");
+        // Squarely on the outline side: double-click hits the same piece, so the hint shows.
+        app.run("edit.deselect", json!({}));
+        click(&mut app, at(200.0, 100.0));
+        assert_eq!(app.s.selection.len(), 1, "the outline side is selected");
+        assert!(said(&app), "the hint: {:?}", app.status.as_ref().map(|s| &s.text));
+        assert!(app.prefs.pieces_hint_shown);
+    }
+
+    /// #343 (P-017): if a GPU notice replaces the status bar in the same `stage::show` call that
+    /// set the raw-pieces hint (after the status bar already drew), `pieces_hint_shown` rolls back
+    /// so a later click can show it. A notice on a later frame leaves it set.
+    #[test]
+    fn gpu_notice_in_the_same_frame_rolls_back_pieces_hint_shown() {
+        let (mut app, _ctx, _at) = scene();
+        let said = |app: &App| app.status.as_ref().is_some_and(|s| s.text.contains("Double-click"));
+        app.run("element.pick", json!({"x": 200.0, "y": 160.0, "add": false}));
+        let set_this_frame = pieces_hint(&mut app, pos2(200.0, 160.0), 1.0);
+        assert!(set_this_frame && app.prefs.pieces_hint_shown && said(&app));
+        show_gpu_notice(&mut app, &crate::gpu_stage::Notice::Stopped { retry_in: Some(3.0) }, set_this_frame);
+        assert!(!app.prefs.pieces_hint_shown, "unseen hint must roll back so a later click can show it");
+        assert!(app.status.as_ref().is_some_and(|s| s.error && !s.text.contains("Double-click")));
+        // A later click shows the hint again; a GPU notice on a subsequent frame keeps it shown.
+        let set_again = pieces_hint(&mut app, pos2(200.0, 160.0), 1.0);
+        assert!(set_again && app.prefs.pieces_hint_shown && said(&app));
+        show_gpu_notice(&mut app, &crate::gpu_stage::Notice::Back, false);
+        assert!(app.prefs.pieces_hint_shown, "a notice on a later frame does not reset an already-seen hint");
     }
 
     /// #194: with Free Transform, just outside a corner of the box the pointer is the app's own
