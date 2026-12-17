@@ -231,6 +231,8 @@ fn lasso_fill(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // Opaque ink joins the drawing; a wash stays its own shape and composites (ADR 0102).
     let own = object || paint_stacks(&fill);
+    // A fully covered raw fill can be a no-op, including the provisional ID and keyframe edits.
+    let before_merge = (!own).then(|| (s.doc.clone(), s.motion_edit.is_some(), s.rig_edits.len()));
     let id = ElementId(s.doc.alloc_id());
     let el = Element {
         id,
@@ -251,12 +253,17 @@ fn lasso_fill(s: &mut Session, p: &Value) -> Result<Value> {
         s.selection.clear();
         return Ok(json!({"element": id.0, "elements": [id.0], "mode": mode.key(), "merged": false}));
     }
-    let before = s.doc.clone();
     let (ids, merged) = crate::merge::merge_in_order_with_status(s, vec![el], order)?;
     // No piece of the fill shows (the loop lies wholly inside a fill that stays on top): the merge
     // only put the existing fill back under new ids. Leave the picture and undo history as they were.
     if ids.is_empty() {
-        s.doc = before;
+        if let Some((doc, had_motion_edit, rig_edits)) = before_merge {
+            s.doc = doc;
+            if !had_motion_edit {
+                s.motion_edit = None;
+            }
+            s.rig_edits.truncate(rig_edits);
+        }
         return Ok(json!({"painted": false, "mode": mode.key(), "elements": [], "reason": "nothing to fill there"}));
     }
     let ids: Vec<u64> = ids.into_iter().map(|e| e.0).collect();
