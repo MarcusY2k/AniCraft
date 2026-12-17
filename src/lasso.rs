@@ -160,6 +160,8 @@ pub fn report(app: &mut App, v: &Value) {
     }
 }
 
+type PolygonEditingLevel = (Opened, Option<(LayerId, ElementId)>, u32);
+
 /// The mode and coordinate space in which the pending corners were placed.
 pub(crate) struct PolygonTarget {
     mode: Mode,
@@ -167,7 +169,7 @@ pub(crate) struct PolygonTarget {
     layer: LayerId,
     frame: u32,
     revision: u64,
-    editing: Vec<(Opened, Option<(LayerId, ElementId)>, u32)>,
+    editing: Vec<PolygonEditingLevel>,
 }
 
 impl PolygonTarget {
