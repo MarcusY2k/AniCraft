@@ -160,6 +160,8 @@ pub fn report(app: &mut App, v: &Value) {
     }
 }
 
+/// One edit level the corners were placed in: the symbol or group open there, the instance it
+/// was opened from, and the frame.
 type PolygonEditingLevel = (Opened, Option<(LayerId, ElementId)>, u32);
 
 /// The mode and coordinate space in which the pending corners were placed.
@@ -304,6 +306,13 @@ pub fn placing(app: &App) -> bool {
         && app.lasso_target.as_ref().is_some_and(|target| target.matches(app))
 }
 
+/// A double-click closes a polygon, as Enter does: its second click placed no corner.
+pub fn double_click(app: &mut App, shift: bool, multi: bool) {
+    if app.lasso_mode.polygon() {
+        close_polygon(app, shift, multi);
+    }
+}
+
 /// The keys of a polygon in progress: Enter closes it, Backspace takes the last corner back,
 /// Esc cancels.
 pub fn keys(app: &mut App, ui: &egui::Ui, shift: bool, multi: bool) {
@@ -424,6 +433,22 @@ mod tests {
         assert!(app.lasso.is_empty() && !placing(&app), "closed on the first corner");
         assert_eq!(app.s.visible_elements().len(), before + 1, "the loop filled one new area");
         assert!(app.s.selection.is_empty(), "a fill selects nothing");
+    }
+
+    /// A double-click closes a polygon and fills it: its second click placed no corner, and the
+    /// double-click then closes the loop as Enter does.
+    #[test]
+    fn double_click_closes_a_polygon_and_fills_it() {
+        let mut app = app();
+        app.lasso_mode = Mode::FillPolygon;
+        let before = app.s.visible_elements().len();
+        for (x, y) in [(400.0, 300.0), (500.0, 300.0), (500.0, 360.0), (400.0, 360.0), (400.0, 360.0)] {
+            click(&mut app, Vec2::new(x, y), XF, false, false);
+        }
+        assert!(placing(&app), "the double-click's second click placed no corner, so the polygon is still open");
+        double_click(&mut app, false, false);
+        assert!(app.lasso.is_empty() && !placing(&app), "the double-click closed the polygon");
+        assert_eq!(app.s.visible_elements().len(), before + 1, "the loop filled one new area");
     }
 
     #[test]

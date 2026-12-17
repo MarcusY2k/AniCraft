@@ -229,7 +229,7 @@ pub fn pressure_opacity(b: &BrushPreset, pts: &[Sample]) -> f32 {
 /// A fill that is not fully opaque has to stay its own shape. Merge drawing replaces what the
 /// new shape covers, so a wash would hide the colour behind it, and two washes of one colour
 /// would join instead of darkening where they cross (ADR 0102).
-fn paint_stacks(p: &Paint) -> bool {
+pub(crate) fn paint_stacks(p: &Paint) -> bool {
     match p {
         Paint::Solid(c) => c.a < 1.0,
         Paint::Linear { stops, .. } | Paint::Radial { stops, .. } => stops.iter().any(|s| s.color.a < 1.0),

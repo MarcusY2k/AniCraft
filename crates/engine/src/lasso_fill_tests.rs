@@ -103,3 +103,58 @@ fn a_loop_with_no_area_is_refused() {
     let mut s = Session::default();
     assert!(s.execute("paint.lasso_fill", &json!({"points": [[0, 0], [50, 0], [100, 0]]})).is_err());
 }
+
+/// Whether a blue filled shape on the active layer covers `p`.
+fn blue_covers(s: &Session, p: Vec2) -> bool {
+    s.visible_elements().iter().any(|e| {
+        matches!(&e.kind, ElementKind::Shape(sh) if matches!(&sh.fill, Some(Paint::Solid(c)) if c.b > c.r) && sh.path.contains(p, &e.transform, sh.fill_rule))
+    })
+}
+
+/// A translucent fill is its own shape, so it composites over the opaque blue beneath it rather
+/// than merging (which would cut the blue away where the wash lies).
+#[test]
+fn a_translucent_fill_stays_its_own_shape_over_the_drawing() {
+    let mut s = Session::default();
+    run(&mut s, "paint.lasso_fill", json!({"points": square(100.0, 100.0, 300.0, 200.0), "color": "#0000ff", "object": false}));
+    let v = run(&mut s, "paint.lasso_fill", json!({"points": square(200.0, 120.0, 400.0, 180.0), "color": "#ff000080", "object": false}));
+    assert_eq!(v["merged"], json!(false), "a wash is not merged drawing");
+    assert!(blue_covers(&s, Vec2::new(250.0, 150.0)), "the blue beneath the wash is still there");
+}
+
+/// Paint Selection with the selected fill lying away from the loop paints nothing, and leaves the
+/// keyframe and undo history as they were.
+#[test]
+fn paint_selection_outside_the_selected_fill_paints_nothing() {
+    let mut s = Session::default();
+    let rect =
+        run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 200, "h": 100, "fill": "#3366cc", "stroke": null, "object": true}))["element"]
+            .as_u64()
+            .expect("a rectangle");
+    s.select_only([ElementId(rect)]);
+    let (doc, revision, history) = (s.doc.clone(), s.revision, s.history_len());
+    let v = run(
+        &mut s,
+        "paint.lasso_fill",
+        json!({"points": square(400.0, 400.0, 500.0, 480.0), "color": "#ff0000", "mode": "selection", "object": true}),
+    );
+    assert_eq!(v["painted"], json!(false));
+    assert!(s.doc == doc, "nothing painted must not change the document");
+    assert_eq!(s.revision, revision);
+    assert_eq!(s.history_len(), history);
+}
+
+/// Paint Behind with a loop wholly inside an opaque fill paints nothing: the document and undo
+/// history are kept, and the response says so.
+#[test]
+fn paint_behind_inside_an_opaque_fill_paints_nothing() {
+    let mut s = Session::default();
+    run(&mut s, "paint.lasso_fill", json!({"points": square(100.0, 100.0, 300.0, 200.0), "color": "#ff0000", "object": false}));
+    let (doc, revision, history) = (s.doc.clone(), s.revision, s.history_len());
+    let v =
+        run(&mut s, "paint.lasso_fill", json!({"points": square(150.0, 120.0, 250.0, 180.0), "color": "#0000ff", "mode": "behind", "object": false}));
+    assert_eq!(v["painted"], json!(false), "the response says nothing was painted");
+    assert!(s.doc == doc, "the existing fill keeps its identity");
+    assert_eq!(s.revision, revision);
+    assert_eq!(s.history_len(), history);
+}

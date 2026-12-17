@@ -1085,6 +1085,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
     }
+    // Double-clicking closes a polygon in progress, as Enter does (its second click placed no corner).
+    if app.tool == Tool::Lasso && !preview && !panning && resp.double_clicked() {
+        crate::lasso::double_click(app, shift, multi);
+    }
     // Double-clicking the transformation point puts it back at the centre (ADR 0111).
     if app.tool == Tool::Transform
         && !preview

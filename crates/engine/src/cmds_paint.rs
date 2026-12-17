@@ -17,7 +17,7 @@
 //! The grid is at most `MAX_GRID` cells on its long side (cell size grows for big artwork), so
 //! the cost is bounded whatever the document.
 
-use crate::cmds_brush::{PaintMode, Region, TOO_MUCH, paint_region};
+use crate::cmds_brush::{PaintMode, Region, TOO_MUCH, paint_region, paint_stacks};
 use crate::cmds_raw::{area_points_param, clean_loop, loop_is_degenerate};
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
@@ -170,7 +170,8 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Lasso Fill: the area a loop encloses, filled with the fill swatch's paint or `color`. The
 /// paint mode places it as it places a brush stroke (Paint Selection and Paint Inside clip it),
-/// and off Object Drawing it is one raw fill that merges with the drawing.
+/// and off Object Drawing an opaque fill is one raw fill that merges with the drawing, while a
+/// translucent one stays its own shape and composites (as the Brush's washes do, ADR 0102).
 fn lasso_fill(s: &mut Session, p: &Value) -> Result<Value> {
     let pts = clean_loop(&area_points_param(p, "points")?);
     if loop_is_degenerate(&pts) {
@@ -228,15 +229,17 @@ fn lasso_fill(s: &mut Session, p: &Value) -> Result<Value> {
         Some(paint) => paint,
         None => s.style.fill_paint_for(&Affine::translate(-c.x, -c.y), &local.bounds()),
     };
+    // Opaque ink joins the drawing; a wash stays its own shape and composites (ADR 0102).
+    let own = object || paint_stacks(&fill);
     let id = ElementId(s.doc.alloc_id());
     let el = Element {
         id,
         name: String::new(),
         transform: Affine::translate(c.x, c.y),
         color: ColorEffect::default(),
-        kind: ElementKind::Shape(Shape { fill: Some(fill), path: Arc::new(local), stroke: None, fill_rule: FillRule::EvenOdd, merge: !object, warp: None, primitive: None }),
+        kind: ElementKind::Shape(Shape { fill: Some(fill), path: Arc::new(local), stroke: None, fill_rule: FillRule::EvenOdd, merge: !own, warp: None, primitive: None }),
     };
-    if object {
+    if own {
         let kf = s.editable_keyframe()?;
         if kf.elements.len() >= 100_000 {
             return Err(EngineError::State("too many elements on this keyframe".into()));
@@ -248,7 +251,14 @@ fn lasso_fill(s: &mut Session, p: &Value) -> Result<Value> {
         s.selection.clear();
         return Ok(json!({"element": id.0, "elements": [id.0], "mode": mode.key(), "merged": false}));
     }
+    let before = s.doc.clone();
     let (ids, merged) = crate::merge::merge_in_order_with_status(s, vec![el], order)?;
+    // No piece of the fill shows (the loop lies wholly inside a fill that stays on top): the merge
+    // only put the existing fill back under new ids. Leave the picture and undo history as they were.
+    if ids.is_empty() {
+        s.doc = before;
+        return Ok(json!({"painted": false, "mode": mode.key(), "elements": [], "reason": "nothing to fill there"}));
+    }
     let ids: Vec<u64> = ids.into_iter().map(|e| e.0).collect();
     s.selection.clear();
     Ok(json!({"element": ids.first(), "elements": ids, "mode": mode.key(), "merged": merged}))
