@@ -13,8 +13,10 @@ use crate::app::{App, Drag, Tool};
 use crate::icons::Icon;
 use crate::pathtools::Xf;
 use crate::theme::T;
+use anicraft_doc::{ElementId, LayerId};
 use anicraft_engine::cmds_brush::PaintMode;
 use anicraft_engine::cmds_wand::{DEFAULT_THRESHOLD, MAX_THRESHOLD, Smoothing};
+use anicraft_engine::editing::Opened;
 use anicraft_engine::geom::Vec2;
 use egui::{Key, Modifiers, Pos2, Stroke};
 use serde_json::{Value, json};
@@ -115,7 +117,10 @@ pub fn props(app: &mut App, ui: &mut egui::Ui) {
             let (r, _) = ui.allocate_exact_size(egui::vec2(side, side), egui::Sense::hover());
             let name = crate::i18n::t(m.label());
             let resp = crate::dock_ui::icon_button(ui, r, egui::Id::unique(("lasso_mode", m.label())), m.icon(), name, Some(app.lasso_mode == m)).on_hover_text(crate::i18n::t(m.hint()));
-            if resp.clicked() {
+            if resp.clicked() && app.lasso_mode != m {
+                if app.drag != Drag::Lasso {
+                    cancel_polygon(app);
+                }
                 app.lasso_mode = m;
             }
         }
@@ -155,6 +160,43 @@ pub fn report(app: &mut App, v: &Value) {
     }
 }
 
+/// The mode and coordinate space in which the pending corners were placed.
+pub(crate) struct PolygonTarget {
+    mode: Mode,
+    scene: usize,
+    layer: LayerId,
+    frame: u32,
+    revision: u64,
+    editing: Vec<(Opened, Option<(LayerId, ElementId)>, u32)>,
+}
+
+impl PolygonTarget {
+    fn capture(app: &App) -> Self {
+        Self {
+            mode: app.lasso_mode,
+            scene: app.s.scene,
+            layer: app.s.layer,
+            frame: app.s.frame,
+            revision: app.s.revision,
+            editing: app.s.editing.iter().map(|level| (level.open, level.instance, level.frame)).collect(),
+        }
+    }
+
+    fn matches(&self, app: &App) -> bool {
+        self.mode == app.lasso_mode
+            && self.scene == app.s.scene
+            && self.layer == app.s.layer
+            && self.frame == app.s.frame
+            && self.revision == app.s.revision
+            && self.editing.iter().copied().eq(app.s.editing.iter().map(|level| (level.open, level.instance, level.frame)))
+    }
+}
+
+fn cancel_polygon(app: &mut App) {
+    app.lasso.clear();
+    app.lasso_target = None;
+}
+
 /// A click with the Lasso: nothing selected (freehand), a corner (Polygon) or the wand.
 pub fn click(app: &mut App, at: Vec2, xf: Xf, shift: bool, multi: bool) {
     match app.lasso_mode {
@@ -167,6 +209,10 @@ pub fn click(app: &mut App, at: Vec2, xf: Xf, shift: bool, multi: bool) {
         // A loop fills or selects on release, so a click alone encloses nothing.
         Mode::Fill => {}
         Mode::Polygon | Mode::FillPolygon => {
+            if !placing(app) {
+                cancel_polygon(app);
+                app.lasso_target = Some(PolygonTarget::capture(app));
+            }
             let near = |a: Vec2, b: Vec2| xf.to_screen(a).distance(xf.to_screen(b));
             // On the first corner again: closed.
             if app.lasso.len() >= 3 && app.lasso.first().is_some_and(|f| near(*f, at) <= CLOSE) {
@@ -201,10 +247,15 @@ pub fn click(app: &mut App, at: Vec2, xf: Xf, shift: bool, multi: bool) {
 
 /// Closes the polygon in progress and selects what is inside it, or fills it.
 pub fn close_polygon(app: &mut App, shift: bool, multi: bool) {
-    if !app.lasso_mode.polygon() || app.drag != Drag::None {
+    if app.drag != Drag::None {
+        return;
+    }
+    if !placing(app) {
+        cancel_polygon(app);
         return;
     }
     let pts = std::mem::take(&mut app.lasso);
+    app.lasso_target = None;
     if pts.len() < 3 {
         return;
     }
@@ -244,7 +295,11 @@ fn fill(app: &mut App, points: Vec<[f32; 2]>) {
 
 /// Whether a polygon is being placed.
 pub fn placing(app: &App) -> bool {
-    app.tool == Tool::Lasso && app.lasso_mode.polygon() && app.drag == Drag::None && !app.lasso.is_empty()
+    app.tool == Tool::Lasso
+        && app.lasso_mode.polygon()
+        && app.drag == Drag::None
+        && !app.lasso.is_empty()
+        && app.lasso_target.as_ref().is_some_and(|target| target.matches(app))
 }
 
 /// The keys of a polygon in progress: Enter closes it, Backspace takes the last corner back,
@@ -254,7 +309,7 @@ pub fn keys(app: &mut App, ui: &egui::Ui, shift: bool, multi: bool) {
         return;
     }
     if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
-        app.lasso.clear();
+        cancel_polygon(app);
     } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Backspace)) {
         app.lasso.pop();
     } else if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::SHIFT, Key::Enter)) {
@@ -262,11 +317,14 @@ pub fn keys(app: &mut App, ui: &egui::Ui, shift: bool, multi: bool) {
     }
 }
 
-/// Corners left over from another mode are dropped (the freehand loop keeps its own while it
-/// is being dragged).
+/// Drop corners from a different operation or edit target, but leave an active freehand drag.
 pub fn upkeep(app: &mut App) {
-    if app.tool == Tool::Lasso && !app.lasso_mode.polygon() && app.drag != Drag::Lasso && !app.lasso.is_empty() {
-        app.lasso.clear();
+    if app.drag != Drag::Lasso
+        && (app.tool != Tool::Lasso
+            || app.lasso.is_empty()
+            || !app.lasso_target.as_ref().is_some_and(|target| target.matches(app)))
+    {
+        cancel_polygon(app);
     }
 }
 
@@ -364,6 +422,36 @@ mod tests {
         assert!(app.lasso.is_empty() && !placing(&app), "closed on the first corner");
         assert_eq!(app.s.visible_elements().len(), before + 1, "the loop filled one new area");
         assert!(app.s.selection.is_empty(), "a fill selects nothing");
+    }
+
+    #[test]
+    fn switching_to_polygon_fill_does_not_paint_pending_selection_corners() {
+        let mut app = app();
+        app.lasso_mode = Mode::Polygon;
+        let revision = app.s.revision;
+        for (x, y) in [(400.0, 300.0), (500.0, 300.0), (500.0, 360.0)] {
+            click(&mut app, Vec2::new(x, y), XF, false, false);
+        }
+        assert!(placing(&app));
+        app.lasso_mode = Mode::FillPolygon;
+        close_polygon(&mut app, false, false);
+        assert!(app.lasso.is_empty());
+        assert_eq!(app.s.revision, revision);
+    }
+
+    #[test]
+    fn switching_frames_does_not_paint_pending_polygon_corners() {
+        let mut app = app();
+        app.lasso_mode = Mode::FillPolygon;
+        let revision = app.s.revision;
+        for (x, y) in [(400.0, 300.0), (500.0, 300.0), (500.0, 360.0)] {
+            click(&mut app, Vec2::new(x, y), XF, false, false);
+        }
+        assert!(placing(&app));
+        app.s.frame += 1;
+        close_polygon(&mut app, false, false);
+        assert!(app.lasso.is_empty());
+        assert_eq!(app.s.revision, revision);
     }
 
     /// The Fill modes take freehand loops or corners and fill; the select modes don't.

@@ -2,7 +2,7 @@
 //! clips it to the selected fill, and it is one undo step.
 
 use crate::Session;
-use anicraft_doc::{ElementId, ElementKind};
+use anicraft_doc::{ElementId, ElementKind, Paint};
 use anicraft_geom::{Rect, Vec2};
 use serde_json::{Value, json};
 
@@ -22,6 +22,13 @@ fn covers(s: &Session, p: Vec2) -> bool {
         .any(|e| matches!(&e.kind, ElementKind::Shape(sh) if sh.fill.is_some() && sh.path.contains(p, &e.transform, sh.fill_rule)))
 }
 
+/// Whether the new red paint, not the selected blue source, covers this point.
+fn red_covers(s: &Session, p: Vec2) -> bool {
+    s.visible_elements().iter().any(|e| {
+        matches!(&e.kind, ElementKind::Shape(sh) if matches!(&sh.fill, Some(Paint::Solid(c)) if c.r > c.b) && sh.path.contains(p, &e.transform, sh.fill_rule))
+    })
+}
+
 /// The bounds of every filled shape on the active layer.
 fn fill_bounds(s: &Session) -> Rect {
     s.visible_elements().iter().fold(Rect::EMPTY, |r, e| match &e.kind {
@@ -34,7 +41,7 @@ fn fill_bounds(s: &Session) -> Rect {
 #[test]
 fn the_fill_covers_the_area_the_loop_encloses() {
     let mut s = Session::default();
-    let v = run(&mut s, "paint.lasso_fill", json!({"points": square(100.0, 100.0, 300.0, 200.0), "color": "#ff0000"}));
+    let v = run(&mut s, "paint.lasso_fill", json!({"points": square(100.0, 100.0, 300.0, 200.0), "color": "#ff0000", "object": false}));
     assert_eq!(v["merged"], json!(true));
     assert!(covers(&s, Vec2::new(200.0, 150.0)), "the middle of the loop is filled");
     assert!(!covers(&s, Vec2::new(50.0, 50.0)), "the stage outside the loop is not");
@@ -51,10 +58,16 @@ fn paint_selection_clips_the_fill_to_the_selected_fill() {
             .as_u64()
             .expect("a rectangle");
     s.select_only([ElementId(rect)]);
-    let v = run(&mut s, "paint.lasso_fill", json!({"points": square(150.0, 120.0, 400.0, 180.0), "color": "#ff0000", "mode": "selection"}));
-    assert_eq!(v["merged"], json!(true));
-    assert!(covers(&s, Vec2::new(250.0, 150.0)), "the loop's part over the selected fill is filled");
-    assert!(!covers(&s, Vec2::new(350.0, 150.0)), "the loop's part past the selected fill is not");
+    let v = run(
+        &mut s,
+        "paint.lasso_fill",
+        json!({"points": square(150.0, 120.0, 400.0, 180.0), "color": "#ff0000", "mode": "selection", "object": true}),
+    );
+    assert_eq!(v["merged"], json!(false));
+    assert!(red_covers(&s, Vec2::new(250.0, 150.0)), "new red paint covers the overlap");
+    assert!(!red_covers(&s, Vec2::new(350.0, 150.0)), "new paint does not spill past the selected fill");
+    assert!(covers(&s, Vec2::new(125.0, 150.0)), "the original fill remains outside the loop");
+    assert!(!red_covers(&s, Vec2::new(125.0, 150.0)), "new paint stays inside the loop");
     assert!(fill_bounds(&s).max.x <= 300.1, "nothing lies past the selected fill's edge");
 }
 
@@ -62,10 +75,15 @@ fn paint_selection_clips_the_fill_to_the_selected_fill() {
 #[test]
 fn paint_selection_with_nothing_selected_paints_nothing() {
     let mut s = Session::default();
-    let before = s.visible_elements().len();
+    let layer = s.timeline().layer(s.layer).expect("active layer");
+    s.frame = layer.end_frame();
+    assert!(s.timeline().layer(s.layer).expect("active layer").keyframe_at(s.frame).is_none(), "the fixture starts outside a keyframe");
+    let (doc, revision, history) = (s.doc.clone(), s.revision, s.history_len());
     let v = run(&mut s, "paint.lasso_fill", json!({"points": square(100.0, 100.0, 300.0, 200.0), "mode": "selection"}));
     assert_eq!(v["painted"], json!(false));
-    assert_eq!(s.visible_elements().len(), before);
+    assert!(s.doc == doc, "nothing painted must not create a keyframe");
+    assert_eq!(s.revision, revision);
+    assert_eq!(s.history_len(), history);
 }
 
 /// The whole fill is one undo step.

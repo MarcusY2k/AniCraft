@@ -192,17 +192,34 @@ fn lasso_fill(s: &mut Session, p: &Value) -> Result<Value> {
     // The clipped paint modes keep what lies in their region (ADR 0080); Paint Inside started on
     // empty stage paints the empty area there, behind the drawing, as Paint Behind does.
     let (area, order) = match mode {
-        PaintMode::Selection | PaintMode::Inside => match paint_region(s, mode, pts[0], object)? {
-            Region::Clip(r) => {
-                let clipped = planar::intersect(&path, FillRule::EvenOdd, &r).ok_or_else(|| EngineError::State(TOO_MUCH.into()))?;
-                if !has_area(&clipped) {
-                    return Ok(json!({"painted": false, "mode": mode.key(), "elements": [], "reason": "nothing to fill there"}));
+        PaintMode::Selection | PaintMode::Inside => {
+            // Region lookup can prepare a keyframe and register motion and rig edits before we
+            // know whether anything is painted. Preserve the timeline on a no-op.
+            let before = s.doc.clone();
+            let had_motion_edit = s.motion_edit.is_some();
+            let rig_edits = s.rig_edits.len();
+            let (area, order, reason) = match paint_region(s, mode, pts[0], object)? {
+                Region::Clip(r) => {
+                    let clipped = planar::intersect(&path, FillRule::EvenOdd, &r).ok_or_else(|| EngineError::State(TOO_MUCH.into()))?;
+                    if has_area(&clipped) {
+                        (clipped, mode.order(), None)
+                    } else {
+                        (clipped, mode.order(), Some("nothing to fill there"))
+                    }
                 }
-                (clipped, mode.order())
+                Region::Empty => (path, crate::merge::Order::Behind, None),
+                Region::Nowhere(why) => (path, mode.order(), Some(why)),
+            };
+            if let Some(why) = reason {
+                s.doc = before;
+                if !had_motion_edit {
+                    s.motion_edit = None;
+                }
+                s.rig_edits.truncate(rig_edits);
+                return Ok(json!({"painted": false, "mode": mode.key(), "elements": [], "reason": why}));
             }
-            Region::Empty => (path, crate::merge::Order::Behind),
-            Region::Nowhere(why) => return Ok(json!({"painted": false, "mode": mode.key(), "elements": [], "reason": why})),
-        },
+            (area, order)
+        }
         _ => (path, mode.order()),
     };
     let c = area.bounds().center();
@@ -231,9 +248,10 @@ fn lasso_fill(s: &mut Session, p: &Value) -> Result<Value> {
         s.selection.clear();
         return Ok(json!({"element": id.0, "elements": [id.0], "mode": mode.key(), "merged": false}));
     }
-    let ids: Vec<u64> = crate::merge::merge_in_order(s, vec![el], order)?.iter().map(|e| e.0).collect();
+    let (ids, merged) = crate::merge::merge_in_order_with_status(s, vec![el], order)?;
+    let ids: Vec<u64> = ids.into_iter().map(|e| e.0).collect();
     s.selection.clear();
-    Ok(json!({"element": ids.first(), "elements": ids, "mode": mode.key(), "merged": true}))
+    Ok(json!({"element": ids.first(), "elements": ids, "mode": mode.key(), "merged": merged}))
 }
 
 /// Whether a path has an area's edges (anything but moves).
