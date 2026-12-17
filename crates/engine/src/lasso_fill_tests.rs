@@ -122,6 +122,24 @@ fn a_translucent_fill_stays_its_own_shape_over_the_drawing() {
     assert!(blue_covers(&s, Vec2::new(250.0, 150.0)), "the blue beneath the wash is still there");
 }
 
+#[test]
+fn a_translucent_paint_fills_wash_stays_under_the_existing_line() {
+    for (mode, wash_is_first) in [("fills", true), ("normal", false)] {
+        let mut s = Session::default();
+        run(&mut s, "draw.line", json!({"x0": 80, "y0": 150, "x1": 320, "y1": 150, "stroke": "#000000", "stroke_width": 4, "object": false}));
+        let line = s.visible_elements()[0].id;
+        let v = run(
+            &mut s,
+            "paint.lasso_fill",
+            json!({"points": square(100.0, 100.0, 300.0, 200.0), "color": "#ff000080", "mode": mode, "object": false}),
+        );
+        assert_eq!(v["merged"], json!(false), "the wash stays a separate shape");
+        let wash = ElementId(v["element"].as_u64().expect("the wash element"));
+        let expected = if wash_is_first { vec![wash, line] } else { vec![line, wash] };
+        assert_eq!(s.visible_elements().iter().map(|element| element.id).collect::<Vec<_>>(), expected, "{mode} paint order");
+    }
+}
+
 /// Paint Selection with the selected fill lying away from the loop paints nothing, and leaves the
 /// keyframe and undo history as they were.
 #[test]

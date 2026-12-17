@@ -248,6 +248,16 @@ fn lasso_fill(s: &mut Session, p: &Value) -> Result<Value> {
         }
         match order {
             crate::merge::Order::Behind => kf.elements.insert(0, Arc::new(el)),
+            crate::merge::Order::UnderLines if !object => {
+                // A translucent raw-style wash stays separate, but never covers existing raw lines.
+                let bounds = area.bounds();
+                let before = kf.elements.iter().position(|old| {
+                    crate::merge::mergeable(old).is_some_and(|shape| {
+                        shape.fill.is_none() && shape.stroke.is_some() && !crate::merge::reach(shape, &old.transform).intersect(&bounds).is_empty()
+                    })
+                });
+                kf.elements.insert(before.unwrap_or(kf.elements.len()), Arc::new(el));
+            }
             crate::merge::Order::Top | crate::merge::Order::UnderLines => kf.elements.push(Arc::new(el)),
         }
         s.selection.clear();
