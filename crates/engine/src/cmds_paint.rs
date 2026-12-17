@@ -17,11 +17,13 @@
 //! The grid is at most `MAX_GRID` cells on its long side (cell size grows for big artwork), so
 //! the cost is bounded whatever the document.
 
+use crate::cmds_brush::{PaintMode, Region, TOO_MUCH, paint_region};
+use crate::cmds_raw::{area_points_param, clean_loop, loop_is_degenerate};
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session};
 use anicraft_doc::{BitmapId, ColorEffect, DisplayItem, Element, ElementId, ElementKind, GradientStop, MAX_FOCAL, MAX_GRADIENT_STOPS, Paint, Rgba, Shape, Spread, Stroke};
 use anicraft_geom::trace::contours;
-use anicraft_geom::{Affine, FillRule, Path, Rect, Vec2, fit_curve};
+use anicraft_geom::{Affine, FillRule, Path, PathCmd, Rect, Vec2, fit_curve, planar};
 use anicraft_render::raster::{Coverage, IRect};
 use anicraft_render::stroke::stroke_polygons;
 use serde_json::{Value, json};
@@ -39,6 +41,15 @@ pub fn specs() -> Vec<CommandSpec> {
             "{x, y, color?, gap? (stage units: how wide an opening still counts as closed), object?: bool} fills the closed area under the point, or recolours the fill there; unless `object` (default: the Object Drawing setting), the fill is raw and merges with the drawing (an area closed by raw lines and fills is filled exactly up to them)",
             true,
             bucket as crate::RunFn,
+        ),
+        c(
+            "paint.lasso_fill",
+            "Lasso Fill",
+            "",
+            None,
+            "{points: [[x, y], ..] (a loop in stage coordinates, closed automatically with straight sides; 3..=10000 points), color?: \"#rrggbb\" or \"#rrggbbaa\" (default: the fill swatch's paint), mode?: normal|fills|behind|selection|inside (the Brush's paint modes: Paint Selection and Paint Inside clip the fill to the selected fills or to the fill the loop starts on; default normal), object?: bool (default: the Object Drawing setting)} fills the area the loop encloses on the active layer and keyframe, in one undo step; off Object Drawing the fill is raw and merges with the drawing → {element, elements, mode, merged}, or {painted: false, reason} when the paint mode leaves nothing to fill",
+            true,
+            lasso_fill as crate::RunFn,
         ),
         c("paint.ink", "Ink Bottle", "", None, "{x, y, color?, width?, profile?, cap?, join?, miter?, style?, dash?, dash_offset?, dot_spacing?} (the tool's line style unless given; see stroke.set_style)", true, ink),
         c("paint.pick", "Eyedropper", "", None, "{x, y, other?: bool (into the other swatch only: a fill's colour into the stroke, a line's into the fill), slop?} picks the style under the point on any visible layer into the tool settings: a fill's paint (solid, gradient or bitmap, kept where it is on the stage) into the fill swatch, a line's colour, width and profile into the stroke settings", false, pick_style),
@@ -155,6 +166,79 @@ fn bucket(s: &mut Session, p: &Value) -> Result<Value> {
     // Under everything on the layer, so the lines that bound it stay on top.
     kf.elements.insert(0, Arc::new(el));
     Ok(json!({"element": id.0}))
+}
+
+/// Lasso Fill: the area a loop encloses, filled with the fill swatch's paint or `color`. The
+/// paint mode places it as it places a brush stroke (Paint Selection and Paint Inside clip it),
+/// and off Object Drawing it is one raw fill that merges with the drawing.
+fn lasso_fill(s: &mut Session, p: &Value) -> Result<Value> {
+    let pts = clean_loop(&area_points_param(p, "points")?);
+    if loop_is_degenerate(&pts) {
+        return Err(EngineError::State("the loop encloses no area to fill; draw a closed loop round the area".into()));
+    }
+    let mode_key = opt_str(p, "mode")?.unwrap_or("normal");
+    let mode = PaintMode::from_key(mode_key).ok_or_else(|| EngineError::Param(format!("unknown paint mode '{mode_key}' (normal, fills, behind, selection or inside)")))?;
+    let color = opt_color(p, "color")?.map(Paint::Solid);
+    let object = crate::cmds_draw::object_param(s, p)?;
+    let mut path = Path::new();
+    for (i, &q) in pts.iter().enumerate() {
+        if i == 0 {
+            path.move_to(q);
+        } else {
+            path.line_to(q);
+        }
+    }
+    path.close();
+    // The clipped paint modes keep what lies in their region (ADR 0080); Paint Inside started on
+    // empty stage paints the empty area there, behind the drawing, as Paint Behind does.
+    let (area, order) = match mode {
+        PaintMode::Selection | PaintMode::Inside => match paint_region(s, mode, pts[0], object)? {
+            Region::Clip(r) => {
+                let clipped = planar::intersect(&path, FillRule::EvenOdd, &r).ok_or_else(|| EngineError::State(TOO_MUCH.into()))?;
+                if !has_area(&clipped) {
+                    return Ok(json!({"painted": false, "mode": mode.key(), "elements": [], "reason": "nothing to fill there"}));
+                }
+                (clipped, mode.order())
+            }
+            Region::Empty => (path, crate::merge::Order::Behind),
+            Region::Nowhere(why) => return Ok(json!({"painted": false, "mode": mode.key(), "elements": [], "reason": why})),
+        },
+        _ => (path, mode.order()),
+    };
+    let c = area.bounds().center();
+    let local = area.transformed(&Affine::translate(-c.x, -c.y));
+    let fill = match color {
+        Some(paint) => paint,
+        None => s.style.fill_paint_for(&Affine::translate(-c.x, -c.y), &local.bounds()),
+    };
+    let id = ElementId(s.doc.alloc_id());
+    let el = Element {
+        id,
+        name: String::new(),
+        transform: Affine::translate(c.x, c.y),
+        color: ColorEffect::default(),
+        kind: ElementKind::Shape(Shape { fill: Some(fill), path: Arc::new(local), stroke: None, fill_rule: FillRule::EvenOdd, merge: !object, warp: None, primitive: None }),
+    };
+    if object {
+        let kf = s.editable_keyframe()?;
+        if kf.elements.len() >= 100_000 {
+            return Err(EngineError::State("too many elements on this keyframe".into()));
+        }
+        match order {
+            crate::merge::Order::Behind => kf.elements.insert(0, Arc::new(el)),
+            crate::merge::Order::Top | crate::merge::Order::UnderLines => kf.elements.push(Arc::new(el)),
+        }
+        s.selection.clear();
+        return Ok(json!({"element": id.0, "elements": [id.0], "mode": mode.key(), "merged": false}));
+    }
+    let ids: Vec<u64> = crate::merge::merge_in_order(s, vec![el], order)?.iter().map(|e| e.0).collect();
+    s.selection.clear();
+    Ok(json!({"element": ids.first(), "elements": ids, "mode": mode.key(), "merged": true}))
+}
+
+/// Whether a path has an area's edges (anything but moves).
+fn has_area(p: &Path) -> bool {
+    p.cmds.iter().any(|c| matches!(c, PathCmd::CubicTo(..) | PathCmd::LineTo(..)))
 }
 
 /// Fills the empty area around `at` that the raw lines and fills of the active layer close off
