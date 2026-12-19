@@ -212,6 +212,8 @@ pub struct GpuRenderer {
     /// When work may be submitted on the window's device ([`SubmitGate`], ADR 0105).
     gate: Option<Arc<SubmitGate>>,
     filtered_flight: Mutex<FilteredFlight<wgpu::SubmissionIndex>>,
+    /// Whether the scratch allowance is kept ([`fences`]).
+    fenced: bool,
     /// First device failure (an error in a render, an uncaptured error or the device's loss).
     /// Once set, the renderer refuses to draw and callers fall back to the CPU.
     broken: Arc<Mutex<Option<String>>>,
@@ -258,13 +260,18 @@ pub const MAX_LAYER_PIXELS: u64 = 1 << 23;
 const SHARED_FILTER_BYTES: u64 = 64 << 20;
 const DISCRETE_FILTER_BYTES: u64 = 128 << 20;
 
-fn filter_budget(device_type: wgpu::DeviceType, backend: wgpu::Backend) -> u64 {
-    match (device_type, backend) {
-        // Device::poll(Wait) cannot fence a browser WebGPU submission.
-        (_, wgpu::Backend::BrowserWebGpu) => 0,
-        (wgpu::DeviceType::DiscreteGpu, _) => DISCRETE_FILTER_BYTES,
+fn filter_budget(device_type: wgpu::DeviceType) -> u64 {
+    match device_type {
+        wgpu::DeviceType::DiscreteGpu => DISCRETE_FILTER_BYTES,
         _ => SHARED_FILTER_BYTES,
     }
+}
+
+/// Whether a submission can be waited for, which is what the scratch allowance is counted by.
+/// In the browser `Device::poll(Wait)` can't wait for one, so there the allowance isn't kept:
+/// filtered layers are drawn as before it, within the per-call limits ([`MAX_LAYER_PIXELS`]).
+fn fences(backend: wgpu::Backend) -> bool {
+    backend != wgpu::Backend::BrowserWebGpu
 }
 
 /// Charge short-lived buffers with a page-sized minimum. This is an admission
@@ -532,7 +539,8 @@ impl GpuRenderer {
                 Home::Window(gate) => gate,
                 Home::Own => None,
             },
-            filtered_flight: Mutex::new(FilteredFlight::new(filter_budget(info.device_type, info.backend))),
+            filtered_flight: Mutex::new(FilteredFlight::new(filter_budget(info.device_type))),
+            fenced: fences(info.backend),
             broken,
         };
         r.self_test()?;
@@ -547,6 +555,7 @@ impl GpuRenderer {
         use anicraft_doc::{ColorTransform, DisplayItem, ElementId, Filter, Group, LayerId, Paint, Pixels, Rgba};
         use anicraft_geom::{Affine, FillRule, Path};
         let item = |path: Path, fill: Paint| DisplayItem {
+            joins: false,
             path: Arc::new(path),
             transform: Affine::IDENTITY,
             fill: Some(fill),
@@ -715,8 +724,8 @@ impl GpuRenderer {
                 wgpu::TexelCopyBufferInfo { buffer: &read, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: Some(t.height) } },
                 wgpu::Extent3d { width: t.width, height: t.height, depth_or_array_layers: 1 },
             );
-            self.submit([enc.finish()]);
-            let bytes = self.map(&read, scopes)?;
+            let submission = self.submit([enc.finish()]);
+            let bytes = self.map(&read, scopes, submission)?;
             let mut out = Vec::with_capacity(t.width as usize * t.height as usize * 4);
             for r in bytes.chunks(row as usize) {
                 out.extend_from_slice(r.get(..t.width as usize * 4).unwrap_or(&[]));
@@ -728,7 +737,9 @@ impl GpuRenderer {
     /// Reserve scratch before encoding, then charge it until that submission completes. Both
     /// window textures and headless readbacks share the same queue and the same allowance.
     fn reserve_filtered(&self, layers: u64, output: u64) -> Result<Option<FilterReservation<'_>>, GpuError> {
-        if layers == 0 { return Ok(None); }
+        if layers == 0 || !self.fenced {
+            return Ok(None);
+        }
         let bytes = layers + output;
         let mut flight = self.filtered_flight.lock().unwrap_or_else(PoisonError::into_inner);
         let room = flight.make_room(bytes, |index| self.device.poll(wgpu::PollType::Wait {
@@ -741,11 +752,12 @@ impl GpuRenderer {
         Ok(Some(FilterReservation { flight, bytes }))
     }
 
-    fn submit_frame(&self, commands: wgpu::CommandBuffer, reservation: Option<FilterReservation<'_>>) {
+    fn submit_frame(&self, commands: wgpu::CommandBuffer, reservation: Option<FilterReservation<'_>>) -> wgpu::SubmissionIndex {
         let index = self.submit([commands]);
         if let Some(mut reservation) = reservation {
-            reservation.flight.submitted(index, reservation.bytes);
+            reservation.flight.submitted(index.clone(), reservation.bytes);
         }
+        index
     }
 
     fn abort_recording(&self, scopes: Scopes, reservation: Option<FilterReservation<'_>>, error: GpuError) -> GpuError {
@@ -993,8 +1005,8 @@ impl GpuRenderer {
             return Err(self.abort_recording(scopes, reservation, e));
         }
         enc.copy_buffer_to_buffer(&obuf, 0, &read, 0, out_bytes);
-        self.submit_frame(enc.finish(), reservation);
-        let bytes = self.map(&read, scopes)?;
+        let submission = self.submit_frame(enc.finish(), reservation);
+        let bytes = self.map(&read, scopes, submission)?;
         Ok(match output {
             Output::Premul8 => (bytes, None),
             Output::Float => {
@@ -1024,8 +1036,8 @@ impl GpuRenderer {
         let read = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("readback"), size: isize + gsize, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
         enc.copy_buffer_to_buffer(&ibuf, 0, &read, 0, isize);
         enc.copy_buffer_to_buffer(&gbuf, 0, &read, isize, gsize);
-        self.submit([enc.finish()]);
-        let bytes = self.map(&read, scopes)?;
+        let submission = self.submit([enc.finish()]);
+        let bytes = self.map(&read, scopes, submission)?;
         let words: Vec<u32> = bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
         let n = isize as usize / 4;
         b.index = words.get(..b.ops_at as usize).unwrap_or(&[]).to_vec();
@@ -1034,12 +1046,12 @@ impl GpuRenderer {
     }
 
     /// Waits for `read`'s copy, pops the error scopes and returns its bytes.
-    fn map(&self, read: &wgpu::Buffer, scopes: Scopes) -> Result<Vec<u8>, GpuError> {
+    fn map(&self, read: &wgpu::Buffer, scopes: Scopes, submission: wgpu::SubmissionIndex) -> Result<Vec<u8>, GpuError> {
         let (tx, rx) = std::sync::mpsc::channel();
         read.slice(..).map_async(wgpu::MapMode::Read, move |r| {
             let _ = tx.send(r);
         });
-        let polled = self.device.poll(wgpu::PollType::wait_indefinitely());
+        let polled = self.device.poll(wgpu::PollType::Wait { submission_index: Some(submission), timeout: None });
         self.pop(scopes)?;
         polled.map_err(|e| GpuError::Device(e.to_string()))?;
         match rx.recv() {
