@@ -14,7 +14,7 @@
 //! The test at the bottom runs the whole interface headless with AccessKit on and fails on any
 //! interactive node without a name or role.
 
-use egui::{Id, Rect, Response, Stroke, StrokeKind, WidgetInfo, WidgetType};
+use egui::{Id, Rect, Response, Stroke, StrokeKind, WidgetInfo, Role};
 
 /// Names a control for assistive technology, for controls whose text is a value or nothing.
 pub trait Named {
@@ -48,13 +48,18 @@ pub fn focus_ring(ui: &egui::Ui, resp: &Response) {
 /// assistive technology, and its focus ring.
 /// A control allocated with `Sense::hover()` because it can't act now (Align with nothing
 /// selected) reads as unavailable.
-pub fn control(ui: &egui::Ui, resp: &Response, typ: WidgetType, name: &str, on: Option<bool>) {
+pub fn control(ui: &egui::Ui, resp: &Response, typ: Role, name: &str, on: Option<bool>) {
+    control_info(resp, typ, name, on);
+    focus_ring(ui, resp);
+}
+
+/// Publishes a custom control's semantics when its caller paints the focus ring.
+pub(crate) fn control_info(resp: &Response, typ: Role, name: &str, on: Option<bool>) {
     let enabled = resp.enabled() && (resp.sense.senses_click() || resp.sense.senses_drag());
     resp.widget_info(|| match on {
         Some(v) => WidgetInfo::selected(typ, enabled, v, name),
         None => WidgetInfo::labeled(typ, enabled, name),
     });
-    focus_ring(ui, resp);
 }
 
 /// A drawing surface (the stage, the Motion Editor's graph): a canvas with a name, and its focus
@@ -77,8 +82,8 @@ pub fn pointer_only() -> egui::Sense {
     egui::Sense::click_and_drag() - egui::Sense::FOCUSABLE
 }
 
-/// Names the resize handle egui puts on a panel (`Panel::…(id)`, its `id.with("__resize")`),
-/// which it leaves anonymous.
+/// Names the resize handle egui puts on a panel (`Panel::…(id)` shown in `ui`: its
+/// `ui.scope_id().with(id).with("__resize")`), which it leaves anonymous.
 pub fn name_resize(ctx: &egui::Context, id: Id, name: &str) {
     ctx.accesskit_node_builder(id, |node| {
         node.set_role(egui::accesskit::Role::Splitter);
@@ -116,10 +121,9 @@ pub struct SliderLook {
     pub logarithmic: bool,
 }
 
-/// A slider and its number field, both named. (egui's own number field beside a slider is
-/// anonymous unless the slider shows a text label, which our form rows already have on the
-/// left.) Returns both as one response: `changed`, `drag_stopped` and the rest cover either.
-pub fn slider<N: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut N, range: std::ops::RangeInclusive<N>, name: &str, look: SliderLook) -> Response {
+/// A slider and its number field, both named, returned separately so a dialog can check focus on
+/// the numeric field itself (since `Response::union` keeps only the bar's id).
+pub fn slider_parts<N: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut N, range: std::ops::RangeInclusive<N>, name: &str, look: SliderLook) -> (Response, Response) {
     let mut s = egui::Slider::new(&mut *value, range.clone()).show_value(false).logarithmic(look.logarithmic);
     if let Some(step) = look.step {
         s = s.step_by(step);
@@ -132,6 +136,14 @@ pub fn slider<N: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut N, range: 
         field = field.max_decimals(d);
     }
     let num = ui.add(field).named(name);
+    (bar, num)
+}
+
+/// A slider and its number field, both named. (egui's own number field beside a slider is
+/// anonymous unless the slider shows a text label, which our form rows already have on the
+/// left.) Returns both as one response: `changed`, `drag_stopped` and the rest cover either.
+pub fn slider<N: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut N, range: std::ops::RangeInclusive<N>, name: &str, look: SliderLook) -> Response {
+    let (bar, num) = slider_parts(ui, value, range, name, look);
     bar.union(num)
 }
 
@@ -192,18 +204,18 @@ impl Region {
     }
 
     fn key(self) -> Id {
-        Id::new(("a11y_region", self))
+        Id::unique(("a11y_region", self))
     }
 }
 
 /// Sets this frame's Ctrl+F6 order (the dock's, ADR 0075).
 pub fn set_order(ctx: &egui::Context, order: Vec<Region>) {
-    ctx.data_mut(|d| d.insert_temp(Id::new("a11y_region_order"), order));
+    ctx.data_mut(|d| d.insert_temp(Id::unique("a11y_region_order"), order));
 }
 
 /// The Ctrl+F6 order: the stage, the panels as docked, the tools.
 pub fn order(ctx: &egui::Context) -> Vec<Region> {
-    ctx.data(|d| d.get_temp::<Vec<Region>>(Id::new("a11y_region_order"))).unwrap_or_else(|| vec![Region::Stage, Region::Tools])
+    ctx.data(|d| d.get_temp::<Vec<Region>>(Id::unique("a11y_region_order"))).unwrap_or_else(|| vec![Region::Stage, Region::Tools])
 }
 
 /// Where a panel is this frame and the widget that takes focus when Ctrl+F6 lands on it.
@@ -410,30 +422,50 @@ mod tests {
         assert!(matches!(w.role(), Role::SpinButton | Role::Slider | Role::TextInput), "{:?}", w.role());
     }
 
-    /// The layer footer (after #265 cut "Delete" short): icon buttons only, each named, side
-    /// by side inside the layer column at the default window size, none clipped or overlapping.
+    #[test]
+    fn onion_skin_toggle_is_in_the_timeline_only() {
+        use egui::{Event, PointerButton};
+        let (t, mut app, ctx) = tree(|_, _| {});
+        let mut toggles = t.nodes.iter().map(|(_, node)| node).filter(|node| {
+            node.label().is_some_and(|label| label == "Onion skin" || label.starts_with("Onion skin ("))
+        });
+        let toggle = toggles.next().expect("Timeline Onion skin toggle");
+        assert!(toggles.next().is_none(), "the edit bar duplicates the Timeline toggle");
+        assert_eq!(toggle.role(), Role::Button);
+        let bounds = toggle.bounds().expect("Timeline toggle bounds");
+        assert!(bounds.y0 as f32 >= app.stage_cache.canvas.bottom());
+        let pos = egui::pos2(((bounds.x0 + bounds.x1) / 2.0) as f32, ((bounds.y0 + bounds.y1) / 2.0) as f32);
+        frame(&ctx, &mut app, egui::RawInput { events: vec![Event::PointerMoved(pos)], ..input(1.0) });
+        for expected in [true, false] {
+            for pressed in [true, false] {
+                let event = Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+                frame(&ctx, &mut app, egui::RawInput { events: vec![event], ..input(1.0) });
+            }
+            assert_eq!(app.onion.ghosts, expected);
+        }
+    }
+
+    /// All five named layer buttons fit in order at the narrowest layer-column width.
     #[test]
     fn the_layer_footer_buttons_fit_and_are_named() {
-        let (t, _, _) = tree(|_, _| {});
-        let names = ["New layer", "Delete layer", "New folder above the active layer (move layers in under it with Up and Down)", "Move layer up", "Move layer down"];
-        let rects: Vec<egui::accesskit::Rect> = names
-            .iter()
-            .map(|n| {
-                let node = t.nodes.iter().map(|(_, x)| x).find(|x| x.label() == Some(n)).unwrap_or_else(|| panic!("no footer button named {n}"));
-                assert_eq!(node.role(), Role::Button, "{n}");
-                node.bounds().unwrap_or_else(|| panic!("{n} has no bounds"))
-            })
-            .collect();
-        for (i, a) in rects.iter().enumerate() {
-            assert!(a.width() >= 20.0 && a.height() >= 20.0, "{} is too small: {a:?}", names[i]);
-            for (j, b) in rects.iter().enumerate().skip(i + 1) {
-                let apart = a.x1 <= b.x0 + 0.5 || b.x1 <= a.x0 + 0.5 || a.y1 <= b.y0 + 0.5 || b.y1 <= a.y0 + 0.5;
-                assert!(apart, "{} overlaps {}", names[i], names[j]);
-            }
+        let min_width = *crate::prefs::LAYER_W_RANGE.start();
+        let (t, _, _) = tree(|app, _| app.prefs.timeline_layer_w = min_width);
+        let bounds = |name, role| {
+            let node = t.nodes.iter().map(|(_, node)| node).find(|node| node.label() == Some(name)).unwrap_or_else(|| panic!("no node named {name}"));
+            assert_eq!(node.role(), role, "{name}");
+            node.bounds().unwrap_or_else(|| panic!("{name} has no bounds"))
+        };
+        let names = ["New layer", "New folder above the active layer (several selected layers go into it)", "Delete layer", "Move layer up", "Move layer down"];
+        let rects = names.map(|name| bounds(name, Role::Button));
+        let right = bounds("Scroll the timeline", Role::ScrollBar).x0;
+        let left = right - f64::from(min_width);
+        for (name, rect) in names.into_iter().zip(rects) {
+            assert!(rect.width() >= f64::from(crate::theme::TARGET) && rect.height() >= f64::from(crate::theme::TARGET), "{name} is too small: {rect:?}");
+            assert!(rect.x0 >= left && rect.x1 <= right, "{name} extends outside the layer column: {rect:?}");
+            assert!((rect.y0 - rects[0].y0).abs() < 1.0, "{name} is on another row");
         }
-        // All on one row, New layer and Delete first.
-        assert!(rects.iter().all(|r| (r.y0 - rects[0].y0).abs() < 1.0));
-        assert!(rects[0].x0 < rects[1].x0 && rects[1].x1 < rects[2].x0);
+        assert!(rects.windows(2).all(|pair| pair[0].x1 <= pair[1].x0), "buttons are out of order or overlap: {rects:?}");
+        assert!(rects[3].x0 - rects[2].x1 > rects[1].x0 - rects[0].x1, "there is a gap between the button groups");
     }
 
     #[test]
@@ -443,7 +475,7 @@ mod tests {
         for tool in [Tool::Bone, Tool::Bind, Tool::Warp, Tool::Rect, Tool::Star, Tool::Text, Tool::Pencil, Tool::Brush, Tool::PaintBrush, Tool::Eraser, Tool::PaintBucket, Tool::InkBottle, Tool::Eyedropper, Tool::Pen] {
             found.extend(check(&format!("{tool:?} tool"), |a, _| a.tool = tool));
         }
-        for panel in ["select", "motion", "motionspan", "motionpath", "motionpoints", "motionedit", "motionpins", "motionpinsspan", "rawsub", "camera", "cameraview", "bones", "springbones", "shapebones", "shapeweights", "mixedbones", "warp", "sound", "envelope", "audiokeys", "audiokeysevent", "lipsync", "datachart", "datatable", "prefs", "shortcuts", "palette", "about", "files", "licenses", "confirm", "recovery", "frames", "actions", "script", "scriptproblems", "testscript", "onion", "onionmenu", "editmultiple", "library", "librarymenu", "edittransform", "onionsymbol", "layerprops", "layeropacity", "pivot", "frameview", "layercolour", "timelinepolish", "convert", "mixed", "bitmap", "nineslice", "nineslicedit", "find", "explorer", "publish", "publishreport", "publishanim", "start", "drop", "droplibrary", "testmovie", "testmovieinside", "templates", "savetemplate", "droptimeline", "textfields", "testtext", "richtext", "softmask", "pathtext", "gradient", "gradientbucket", "swatches", "swatchpanel", "brushlibrary", "brushcurve", "paintbrush", "videoimport"] {
+        for panel in ["select", "motion", "motionspan", "motionpath", "motionpoints", "motionedit", "motionpins", "motionpinsspan", "rawsub", "camera", "cameraview", "bones", "springbones", "shapebones", "shapeweights", "mixedbones", "warp", "sound", "envelope", "soundtrim", "audiokeys", "audiokeysevent", "lipsync", "datachart", "datatable", "prefs", "shortcuts", "palette", "about", "files", "licenses", "confirm", "recovery", "frames", "actions", "script", "scriptproblems", "testscript", "onion", "onionmenu", "editmultiple", "library", "librarymenu", "edittransform", "onionsymbol", "layerprops", "layeropacity", "pivot", "frameview", "layercolour", "timelinepolish", "convert", "mixed", "bitmap", "nineslice", "nineslicedit", "find", "explorer", "publish", "publishreport", "publishanim", "start", "drop", "droplibrary", "testmovie", "testmovieinside", "templates", "savetemplate", "droptimeline", "textfields", "testtext", "richtext", "softmask", "pathtext", "gradient", "gradientbucket", "swatches", "swatchpanel", "brushlibrary", "brushcurve", "paintbrush", "videoimport", "framepicker", "layereffects", "layerpropsmany"] {
             found.extend(check(panel, |a, _| a.open_panel(Some(panel))));
         }
         // Every panel in front where it docks, and floating (ADR 0075); the other workspaces.
@@ -661,6 +693,24 @@ mod tests {
         let said = app.status.as_ref().map(|s| s.text.clone()).unwrap_or_default();
         let name = app.s.timeline().layer(layer0).map(|l| l.name.clone()).unwrap_or_default();
         assert!(said.contains(&name), "the layer is announced: {said}");
+    }
+
+    #[test]
+    fn hide_edges_menu_item_exposes_its_checked_state() {
+        use egui::accesskit::Toggled;
+        let (_, mut app, ctx) = tree(|_, _| {});
+        let checked = |app: &mut App| {
+            let mut output = ctx.run_ui(input(1.0), |ui| crate::menus::cmd_item(app, ui, "view.hide_edges"));
+            output.textures_delta.clear();
+            let tree = output.platform_output.accesskit_update.expect("AccessKit tree");
+            let item = tree.nodes.iter().map(|(_, node)| node).find(|node| node.label() == Some("Hide Edges")).expect("named Hide Edges item");
+            assert_eq!(item.role(), Role::MenuItemCheckBox);
+            assert!(item.keyboard_shortcut().is_some());
+            item.toggled()
+        };
+        assert_eq!(checked(&mut app), Some(Toggled::False));
+        app.run("view.hide_edges", serde_json::json!({}));
+        assert_eq!(checked(&mut app), Some(Toggled::True));
     }
 
     #[test]

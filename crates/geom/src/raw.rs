@@ -169,12 +169,17 @@ pub fn follow(path: &mut Path, old: &Cubic, new: &Cubic, tol: f32) -> usize {
 /// there but a segment passes within `tol` (another shape ends on this one's edge), the segment
 /// is split there first, so the point can move with the shapes that end on it.
 pub fn anchors_at(path: &mut Path, p: Vec2, tol: f32) -> Vec<usize> {
-    let near = |path: &Path| path.editable_anchors().into_iter().filter(|(_, q)| q.distance(p) <= tol).map(|(i, _)| i).collect::<Vec<_>>();
-    let found = near(path);
+    anchors_at_transformed(path, &Affine::IDENTITY, p, tol)
+}
+
+/// As [`anchors_at`], measuring both anchor and segment distances in the space of
+/// `p` and `tol`. Splitting at the resulting parameter keeps the path local.
+pub fn anchors_at_transformed(path: &mut Path, m: &Affine, p: Vec2, tol: f32) -> Vec<usize> {
+    let found: Vec<_> = path.editable_anchors().into_iter().filter(|(_, q)| m.apply(*q).distance(p) <= tol).map(|(i, _)| i).collect();
     if !found.is_empty() || path.cmds.len() >= MAX_CMDS {
         return found;
     }
-    match path.nearest_segment(p, &Affine::IDENTITY) {
+    match path.nearest_segment(p, m) {
         Some((cmd, t, d)) if d <= tol && t > 0.0 && t < 1.0 && path.split_segment(cmd, t) => vec![cmd],
         _ => Vec::new(),
     }
@@ -318,6 +323,17 @@ pub fn smooth_pair(a: &Seg, b: &Seg) -> Option<(Seg, Seg)> {
     let hb = at + dir * (at.distance(b.c[3]) / 3.0);
     let (na, nb) = (Seg { c: [at, ha, a.c[2], a.c[3]], line: false }, Seg { c: [at, hb, b.c[2], b.c[3]], line: false });
     (na.c.iter().chain(&nb.c).all(|p| p.is_finite())).then_some((na, nb))
+}
+
+/// `e` (leaving an anchor) with its handle at the anchor set to `handle` (stage-space position).
+/// Straight lines keep their far end as a corner. `None` when non-finite.
+pub fn with_handle(e: &Seg, handle: Vec2) -> Option<Seg> {
+    if !handle.is_finite() {
+        return None;
+    }
+    let far_h = if e.line { e.c[3] } else { e.c[2] };
+    let out = Seg { c: [e.c[0], handle, far_h, e.c[3]], line: false };
+    out.c.iter().all(|p| p.is_finite()).then_some(out)
 }
 
 /// `e` (leaving an anchor) with its handle at the anchor drawn in onto it: a corner there. `None`

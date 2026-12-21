@@ -116,6 +116,23 @@ fn history_is_bounded_by_memory() {
     assert!(s.can_undo());
 }
 
+/// A History click on a step ahead while an edit is still open (a slider held): the open edit
+/// becomes a step, which leaves nothing ahead, and the click is not an error.
+#[test]
+fn travel_to_ahead_with_an_open_gesture_is_not_an_error() {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10}));
+    run(&mut s, "draw.rect", json!({"x": 20, "y": 0, "w": 10, "h": 10}));
+    s.undo().unwrap();
+    assert!(s.can_redo());
+    s.begin_gesture("Move");
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.translate", json!({"dx": 5, "dy": 0}));
+    let v = s.travel_to(2).expect("no error");
+    assert!(!s.can_redo(), "the open edit replaced what was ahead");
+    assert_eq!(v["position"].as_u64(), Some(s.history_len() as u64));
+}
+
 #[test]
 fn travel_to_moves_through_history() {
     let mut s = Session::default();
@@ -299,6 +316,109 @@ fn align_and_distribute() {
     assert!((s.selection_bounds().max.x - s.doc.stage.width as f32).abs() < 1e-3);
 }
 
+/// #517: Distribute to Layers puts each selected object on a new layer of its own above its
+/// layer, named after its symbol, stacked as they were; raw shapes stay.
+#[test]
+fn distribute_to_layers_gives_each_object_its_own_layer() {
+    let mut s = Session::default();
+    let home = s.layer;
+    for (name, x) in [("Back", 10), ("Front", 200)] {
+        run(&mut s, "draw.rect", json!({"x": x, "y": 10, "w": 50, "h": 50, "stroke": null, "object": true}));
+        run(&mut s, "modify.convert_to_symbol", json!({"name": name}));
+        run(&mut s, "edit.deselect", json!({}));
+    }
+    run(&mut s, "draw.rect", json!({"x": 400, "y": 10, "w": 50, "h": 50, "stroke": null, "object": false}));
+    run(&mut s, "edit.select_all", json!({}));
+    let layers_before = s.timeline().layers.len();
+    let v = run(&mut s, "modify.distribute_to_layers", json!({}));
+    assert_eq!(v["left_raw"].as_u64(), Some(1), "{v}");
+    let tl = s.timeline();
+    assert_eq!(tl.layers.len(), layers_before + 2);
+    let names: Vec<&str> = tl.layers.iter().map(|l| l.name.as_str()).collect();
+    let at = |n: &str| names.iter().position(|x| *x == n).unwrap_or_else(|| panic!("a layer named {n}: {names:?}"));
+    let src = tl.layers.iter().position(|l| l.id == home).expect("the old layer");
+    assert!(at("Front") < at("Back") && at("Back") < src, "the front instance on the top layer, both above their old layer: {names:?}");
+    let left = tl.layer(home).and_then(|l| l.keyframe_at(0)).map(|k| k.elements.len());
+    assert_eq!(left, Some(1), "only the raw square stays");
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(s.timeline().layers.len(), layers_before, "one undo step");
+
+    // A layer's camera depth goes with it; a faded layer and the end of a tween are refused.
+    run(&mut s, "layer.set_depth", json!({"layer": home.0, "depth": 40}));
+    run(&mut s, "edit.select_all", json!({}));
+    let v = run(&mut s, "modify.distribute_to_layers", json!({}));
+    let first = anicraft_doc::LayerId(v["layers"][0].as_u64().unwrap_or(0));
+    assert_eq!(s.timeline().layer(first).map(|l| l.depth), Some(40.0));
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "layer.set_opacity", json!({"layer": home.0, "opacity": 50}));
+    run(&mut s, "edit.select_all", json!({}));
+    let e = s.execute("modify.distribute_to_layers", &json!({})).expect_err("a faded layer");
+    assert!(e.to_string().contains("opacity"), "{e}");
+    run(&mut s, "layer.set_opacity", json!({"layer": home.0, "opacity": 100}));
+    run(&mut s, "timeline.insert_frame", json!({"layer": home.0, "frame": 0, "count": 9}));
+    run(&mut s, "timeline.insert_keyframe", json!({"layer": home.0, "frame": 10}));
+    run(&mut s, "timeline.create_tween", json!({"layer": home.0, "frame": 0}));
+    run(&mut s, "timeline.goto", json!({"frame": 10}));
+    run(&mut s, "edit.select_all", json!({}));
+    let e = s.execute("modify.distribute_to_layers", &json!({})).expect_err("the end of a tween");
+    assert!(e.to_string().contains("tweened"), "{e}");
+}
+
+/// #566: Match Size makes every selected object the largest one's size (or the stage's),
+/// each keeping its top-left corner; Space Evenly makes the gaps between neighbours equal,
+/// leaving the outer two where they are.
+#[test]
+fn match_size_and_space_evenly() {
+    let mut s = Session::default();
+    for (x, y, w, h) in [(10, 50, 20, 40), (200, 10, 60, 10), (90, 120, 30, 30)] {
+        run(&mut s, "draw.rect", json!({"x": x, "y": y, "w": w, "h": h, "stroke": null}));
+    }
+    run(&mut s, "edit.select_all", json!({}));
+    let boxes = |s: &Session| s.selection.ids().map(|id| s.element_bounds(id)).collect::<Vec<_>>();
+    let before = boxes(&s);
+    run(&mut s, "align.match_width", json!({}));
+    let after = boxes(&s);
+    let widest = before.iter().map(|b| b.width()).fold(0.0, f32::max);
+    for (a, b) in after.iter().zip(&before) {
+        assert!((a.width() - widest).abs() < 1e-3 && (a.height() - b.height()).abs() < 1e-3, "as wide as the widest, as tall as before: {a:?}");
+        assert!((a.min - b.min).length() < 1e-3, "the left and top edges stay");
+    }
+    run(&mut s, "align.match_size", json!({"to_stage": true}));
+    let (w, h) = (s.doc.stage.width as f32, s.doc.stage.height as f32);
+    assert!(boxes(&s).iter().all(|b| (b.width() - w).abs() < 1e-2 && (b.height() - h).abs() < 1e-2), "the stage's size");
+    run(&mut s, "edit.undo", json!({}));
+    run(&mut s, "edit.undo", json!({}));
+
+    // Space evenly: equal gaps between neighbours across, the outer two unmoved.
+    run(&mut s, "align.space_h", json!({}));
+    let mut b = boxes(&s);
+    b.sort_by(|p, q| p.min.x.total_cmp(&q.min.x));
+    let gaps: Vec<f32> = b.windows(2).map(|w| w[1].min.x - w[0].max.x).collect();
+    assert!((gaps[0] - gaps[1]).abs() < 1e-3, "{gaps:?}");
+    let mut was = before.clone();
+    was.sort_by(|p, q| p.min.x.total_cmp(&q.min.x));
+    assert!((b[0].min.x - was[0].min.x).abs() < 1e-3 && (b[2].max.x - was[2].max.x).abs() < 1e-3, "the outer two stay");
+    run(&mut s, "align.space_v", json!({}));
+    let mut b = boxes(&s);
+    b.sort_by(|p, q| p.min.y.total_cmp(&q.min.y));
+    let gaps: Vec<f32> = b.windows(2).map(|w| w[1].min.y - w[0].max.y).collect();
+    assert!((gaps[0] - gaps[1]).abs() < 1e-3, "{gaps:?}");
+    // Two objects have no gap between others to share.
+    run(&mut s, "edit.deselect", json!({}));
+    let ids: Vec<u64> = s.visible_elements().iter().take(2).map(|e| e.id.0).collect();
+    run(&mut s, "element.select", json!({"ids": ids}));
+    assert!(s.execute("align.space_h", &json!({})).is_err());
+    // One long object over two short ones: no even spacing keeps their order, so nothing moves.
+    let mut s = Session::default();
+    for (x, w) in [(0, 200), (20, 20), (80, 20)] {
+        run(&mut s, "draw.rect", json!({"x": x, "y": 0, "w": w, "h": 10, "stroke": null, "object": true}));
+    }
+    run(&mut s, "edit.select_all", json!({}));
+    let before = boxes(&s);
+    assert!(s.execute("align.space_h", &json!({})).is_err());
+    assert_eq!(boxes(&s), before);
+}
+
 /// #301, #297: a raw rectangle (one fill and one stroke per side, ADR 0042) aligns, distributes,
 /// turns and scales as one shape, so its outline stays on its fill.
 #[test]
@@ -344,7 +464,9 @@ fn a_raw_drawing_aligns_distributes_and_turns_as_one() {
     run(&mut s, "edit.select_all", json!({}));
     run(&mut s, "align.left", json!({}));
     assert!(same(&layout(&s), &shape));
-    assert!(s.selection_bounds().min.x.abs() < 1e-3, "{:?}", s.selection_bounds());
+    // Its outline goes to the stage's edge, with its stroke over it (#569).
+    let outline = s.selected_elements().iter().fold(Rect::EMPTY, |r, (l, e)| r.union(&s.element_outline_bounds_on(*l, e.id)));
+    assert!(outline.min.x.abs() < 1e-3 && s.selection_bounds().min.x < outline.min.x, "{outline:?} {:?}", s.selection_bounds());
 
     // The Properties panel's Rotation and Scale fields: about the drawing's centre, as Rotate 90°
     // does.
@@ -371,6 +493,66 @@ fn a_raw_drawing_aligns_distributes_and_turns_as_one() {
     let mut fresh = Session::default();
     raw_rect(&mut fresh);
     assert!(same(&layout(&s), &layout(&fresh)) && (s.selection_bounds().min - fresh.selection_bounds().min).length() < 0.01, "back where it was");
+}
+
+/// #568: inside a symbol, To Stage aligns to the symbol's own space: centring puts the
+/// artwork's centre on the symbol's registration point, not the middle of the document's stage.
+#[test]
+fn align_to_stage_inside_a_symbol_centres_on_its_registration_point() {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 40, "y": 60, "w": 100, "h": 100, "stroke": null}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Box"}));
+    let inst = s.selection.ids().next().unwrap();
+    run(&mut s, "symbol.edit", json!({"id": inst.0}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "align.hcenter", json!({"to_stage": true}));
+    run(&mut s, "align.vcenter", json!({"to_stage": true}));
+    let c = s.selection_bounds().center();
+    assert!(c.x.abs() < 0.01 && c.y.abs() < 0.01, "centred on the registration point: {c:?}");
+    // A group opened inside the symbol is still inside it.
+    run(&mut s, "element.translate", json!({"dx": 70, "dy": 30}));
+    run(&mut s, "modify.group", json!({}));
+    let group = s.selection.ids().next().unwrap();
+    run(&mut s, "symbol.edit", json!({"id": group.0}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "align.hcenter", json!({"to_stage": true}));
+    let c = s.selection_bounds().center();
+    assert!(c.x.abs() < 0.01, "inside a group in the symbol, still its registration point: {c:?}");
+    // On the stage itself, To Stage is still the document's stage.
+    run(&mut s, "symbol.exit", json!({"all": true}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "align.hcenter", json!({"to_stage": true}));
+    let c = s.selection_bounds().center();
+    assert!((c.x - s.doc.stage.width as f32 / 2.0).abs() < 0.01, "{c:?}");
+}
+
+/// #569: align lines up where a shape's outline is, not the edge of its stroke, so a thick
+/// stroke hangs over the edge it is aligned to, and changing its width moves nothing.
+#[test]
+fn align_lines_up_outlines_not_stroke_edges() {
+    use anicraft_geom::Rect;
+    for object in [false, true] {
+        let mut s = Session::default();
+        run(&mut s, "draw.rect", json!({"x": 100, "y": 100, "w": 200, "h": 100, "fill": "#3366ff", "stroke": "#000000", "stroke_width": 16, "object": object}));
+        run(&mut s, "edit.select_all", json!({}));
+        let outline = |s: &Session| s.selected_elements().iter().fold(Rect::EMPTY, |r, (l, e)| r.union(&s.element_outline_bounds_on(*l, e.id)));
+        let covered = |s: &Session| s.selected_elements().iter().fold(Rect::EMPTY, |r, (l, e)| r.union(&s.element_bounds_on(*l, e.id)));
+        run(&mut s, "align.left", json!({"to_stage": true}));
+        run(&mut s, "align.top", json!({"to_stage": true}));
+        let (o, c) = (outline(&s), covered(&s));
+        assert!(o.min.x.abs() < 0.01 && o.min.y.abs() < 0.01, "the outline's corner is on the stage's (object: {object}): {o:?}");
+        assert!(c.min.x < o.min.x && c.min.y < o.min.y, "the stroke hangs over the edge (object: {object})");
+    }
+    // A turned outline is measured by its own points, not by its unturned box turned with it.
+    let mut s = Session::default();
+    run(&mut s, "draw.ellipse", json!({"x": 100, "y": 100, "w": 200, "h": 40, "stroke": null, "object": true}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "element.set_transform", json!({"rotation": 45}));
+    let (l, e) = s.selected_elements()[0].clone();
+    let outline = s.element_outline_bounds_on(l, e.id);
+    let boxed = s.display_list().items.iter().filter(|i| i.element == e.id).fold(Rect::EMPTY, |r, i| r.union(&i.path.bounds().transformed(&i.transform)));
+    assert!(outline.width() < boxed.width() - 1.0, "{outline:?} inside {boxed:?}");
 }
 
 #[test]
@@ -429,6 +611,35 @@ fn svg_round_trip_looks_the_same_and_imports_as_one_undo_step() {
     std::fs::write(&fake, "<html/>").unwrap();
     assert!(s.execute("file.import", &json!({"path": fake.display().to_string()})).is_err());
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn svg_import_matches_stage_only_when_requested_and_undoes_together() {
+    let dir = std::env::temp_dir().join(format!("anicraft-svg-stage-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let svg = dir.join("badge.svg");
+    std::fs::write(&svg, r#"<svg width="40.5" height="20.25"><rect width="40.5" height="20.25"/></svg>"#).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.new", json!({"width": 160, "height": 80, "fps": 30}));
+    let previous = s.doc.stage;
+    let name = svg.display().to_string();
+    run(&mut s, "file.import", json!({"path": name}));
+    assert_eq!(s.doc.stage, previous);
+    let centered = s.visible_elements()[0].transform.translation();
+    assert!(centered.x > 0.0 && centered.y > 0.0, "the default import still centres the file");
+    s.undo().unwrap();
+
+    let report = run(&mut s, "file.import", json!({"path": name, "match_stage": true}));
+    let stage = s.doc.stage;
+    assert_eq!(stage.width, report["width"].as_f64().unwrap().ceil() as u32);
+    assert_eq!(stage.height, report["height"].as_f64().unwrap().ceil() as u32);
+    assert_eq!(stage.fps, previous.fps);
+    let offset = s.visible_elements()[0].transform.translation();
+    assert!(offset.x.abs() < 1e-5 && offset.y.abs() < 1e-5, "the SVG starts at the new stage's origin: {offset:?}");
+    s.undo().unwrap();
+    assert_eq!(s.doc.stage, previous);
+    assert!(s.visible_elements().is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -640,6 +851,8 @@ fn panic_hunt(only: &str) {
         json!({"id": 3, "profile": [[0, 1e30, -5], ["x"], [0.5, 16, 16]], "index": u64::MAX, "t": -0.5, "left": 1e9, "width": f64::MAX}),
         json!({"id": 3, "profile": "taper_both", "index": 0, "t": 1, "x": 1e30, "y": -1e30, "left": 0, "right": 16}),
         json!({"profile": (0..500).map(|i| json!([f64::from(i) / 500.0, 2, 2])).collect::<Vec<_>>()}),
+        json!({"mode": "grid", "rows": 0, "columns": u64::MAX, "spacing_x": -1e38, "flip_on_reverse": "yes"}),
+        json!({"mode": "grid", "rows": 3, "columns": 2, "spacing_x": -50, "spacing_y": -25}),
         // Brush presets, curves and the Paint Brush (ADR 0068): junk, extremes, both modes.
         json!({"points": [[0, 0, 0.5], [300, 40, 1], [600, 0, 0]], "preset": "chalk", "as_stroke": true, "curve": [[0, 1], [0.5, 0], [1, 1]], "taper_start": 50, "taper_end": 50}),
         json!({"points": [[0, 0], [1e5, 1e5]], "preset": "dotted", "spacing": 5, "jitter": 50, "size": 2000, "name": "x", "to": "y"}),
@@ -707,6 +920,18 @@ fn panic_hunt(only: &str) {
         json!({"x0": 10, "y0": 10, "x1": 45, "y1": 75, "add": true, "from": [1, 2, 3], "snap": 3}),
         json!({"x0": -1e7, "y0": 1e7, "x1": 1e7, "y1": -1e7, "add": false, "from": [45, 45], "snap": 0.2}),
         json!({"x0": 30, "y0": 30, "x1": 30, "y1": 30, "point_slop": -5, "ids": [u64::MAX], "points": "x"}),
+        // Lasso selection (`raw.select_area`, #515): empty, NaN, huge, degenerate, self-crossing and over-limit loops.
+        json!({"points": [], "add": false}),
+        json!({"points": [[0, 0], [f64::NAN, 10], [10, 10]], "add": true}),
+        json!({"points": [[-1e30, 0], [1e30, 1e30], [0, -1e30]], "add": false}),
+        json!({"points": [[0, 0], [100, 100], [100, 0], [0, 100]], "add": false}),
+        json!({"points": (0..10_005).map(|i| json!([i, i % 3])).collect::<Vec<_>>()}),
+        // Distort, the primitives and the Magic Wand (ADR 0142): frames folded, far away and
+        // short of corners, radii and angles out of range, wands at the limits.
+        json!({"corners": [[1e6, -1e6], [0, 0], [0, 0], [-1e6, 1e6]], "index": 9, "x": 30, "y": 30, "tolerance": 0.001, "below": 0, "above": 180}),
+        json!({"corners": [[0, 0], [f64::NAN, 1]], "index": 2, "x": -1e6, "y": 1e6, "radii": [1e30, -1e30, 0, "x"], "radius": -1e6, "w": 1e6, "h": 0.5}),
+        json!({"x": 30, "y": 30, "w": 40, "h": 40, "radii": [-500, 500, 3, 0], "start": 359.99, "end": 0.01, "inner": 99, "close": false, "threshold": 200, "smoothing": "pixels", "add": true}),
+        json!({"x": 45, "y": 45, "w": -1e6, "h": 1e6, "start": 360, "end": 360, "inner": 100, "close": "no", "threshold": u64::MAX, "smoothing": 3, "id": 3}),
         // Subselection on raw shapes (ADR 0042): handles that aren't there or move too far,
         // anchors to move along that are hostile, connected sets of anything.
         json!({"id": 3, "cmd": 1, "slot": 2, "dx": 1e30, "dy": 0, "x": 30, "y": 30, "to_x": 31, "to_y": 30, "with": [[30, 30], [1e30, 0]]}),
@@ -1309,6 +1534,55 @@ fn add_delete_and_convert_points() {
 }
 
 #[test]
+fn convert_point_with_handle_pulls_mirrored_curves_and_undoes() {
+    use anicraft_geom::edit::{ANCHOR, C1, C2};
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 100, "h": 80, "object": true}));
+    let id = s.selection.ids().next().unwrap().0;
+    let before = shape_path(&s, id);
+    let a0 = stage_anchor(&s, id, 0);
+    // Zero vector makes no change and adds no undo step.
+    let z = run(&mut s, "path.convert_point", json!({"id": id, "cmd": 0, "smooth": true, "handle": [0, 0]}));
+    assert_eq!(z["changed"], json!(false));
+    assert_eq!(shape_path(&s, id), before);
+    // Bad handle input is rejected.
+    for bad in [json!("nope"), json!([1]), json!([1, null]), json!([1e9, 0])] {
+        assert!(s.execute("path.convert_point", &json!({"id": id, "cmd": 0, "smooth": true, "handle": bad})).is_err(), "{bad}");
+    }
+    // Pull handles on corner 0 (also exercises the implicit closing edge of a rectangle).
+    let drag = Vec2::new(20.0, 30.0);
+    let r = run(&mut s, "path.convert_point", json!({"id": id, "cmd": 0, "smooth": true, "handle": [drag.x, drag.y]}));
+    assert_eq!(r["changed"], json!(true));
+    assert!((stage_anchor(&s, id, 0) - a0).length() < 1e-4, "the anchor did not move");
+    let el = s.visible_elements().into_iter().find(|e| e.id.0 == id).unwrap();
+    let ElementKind::Shape(sh) = &el.kind else { panic!() };
+    let (Some(i), Some(o)) = sh.path.anchor_segments(0) else { panic!("two segments at corner: {:?}", sh.path.cmds) };
+    assert!(matches!(sh.path.cmds[i], anicraft_geom::PathCmd::CubicTo(..)) && matches!(sh.path.cmds[o], anicraft_geom::PathCmd::CubicTo(..)));
+    let h_in = el.transform.apply(sh.path.point(i, C2).unwrap());
+    let h_out = el.transform.apply(sh.path.point(o, C1).unwrap());
+    let (v_in, v_out) = (h_in - a0, h_out - a0);
+    assert!(v_out.dot(drag) > 0.0 && v_in.dot(drag) < 0.0, "opposite sides along drag: {v_in:?} {v_out:?}");
+    assert!(v_out.cross(drag).abs() < 1e-3 && v_in.cross(drag).abs() < 1e-3, "collinear with drag: {v_in:?} {v_out:?}");
+    assert!((v_out.length() - drag.length()).abs() < 1e-3 && (v_in.length() - drag.length()).abs() < 1e-3);
+    // Undo restores the straight rectangle in one step.
+    run(&mut s, "edit.undo", json!({}));
+    assert_eq!(shape_path(&s, id), before);
+    // Ends of an open path get one curve handle each.
+    let open = run(&mut s, "draw.path", json!({"d": "M0 0 L100 0 L100 80", "object": true}))["element"].as_u64().unwrap();
+    let start_a = stage_anchor(&s, open, 0);
+    let end_a = stage_anchor(&s, open, 2);
+    run(&mut s, "path.convert_point", json!({"id": open, "cmd": 0, "smooth": true, "handle": [15, -20]}));
+    run(&mut s, "path.convert_point", json!({"id": open, "cmd": 2, "smooth": true, "handle": [10, 25]}));
+    let el = s.visible_elements().into_iter().find(|e| e.id.0 == open).unwrap();
+    let ElementKind::Shape(sh) = &el.kind else { panic!() };
+    assert!(matches!(sh.path.cmds[1], anicraft_geom::PathCmd::CubicTo(..)) && matches!(sh.path.cmds[2], anicraft_geom::PathCmd::CubicTo(..)));
+    assert!((el.transform.apply(sh.path.point(1, C1).unwrap()) - (start_a + Vec2::new(15.0, -20.0))).length() < 1e-3);
+    assert!((el.transform.apply(sh.path.point(2, C2).unwrap()) - (end_a - Vec2::new(10.0, 25.0))).length() < 1e-3);
+    assert!((el.transform.apply(sh.path.point(0, ANCHOR).unwrap()) - start_a).length() < 1e-3);
+    assert!((el.transform.apply(sh.path.point(2, ANCHOR).unwrap()) - end_a).length() < 1e-3);
+}
+
+#[test]
 fn pencil_modes() {
     let mut s = Session::default();
     let wave: Vec<[f32; 2]> = (0..=200).map(|i| [100.0 + i as f32, 100.0 + (i as f32 * 0.05).sin() * 30.0]).collect();
@@ -1456,6 +1730,21 @@ fn copy_and_paste_frames_inserts_and_cuts_at_the_selection_edges() {
     run(&mut s, "timeline.cut_frames", json!({"frame": 0, "count": 2}));
     assert_eq!(s.doc.frame_count(), before - 2);
     assert!(s.execute("timeline.copy_frames", &json!({"frame": 500})).is_err(), "nothing there");
+}
+
+#[test]
+fn a_failed_cut_keeps_previously_copied_frames() {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 0, "y": 0, "w": 10, "h": 10}));
+    run(&mut s, "timeline.copy_frames", json!({"frame": 0}));
+    run(&mut s, "layer.new", json!({}));
+
+    let err = s.execute("timeline.cut_frames", &json!({"frame": 0})).unwrap_err();
+    assert!(matches!(err, EngineError::State(message) if message == "cannot remove the layer's only frame"));
+
+    run(&mut s, "timeline.paste_frames", json!({"frame": 0}));
+    let pasted = s.active_layer().unwrap().keyframe_at(0).unwrap();
+    assert_eq!(pasted.elements.len(), 1);
 }
 
 #[test]
@@ -1650,6 +1939,7 @@ fn animate_default_keys_map_to_the_same_commands() {
         ("Shift+,", "timeline.first_frame"),
         ("Shift+.", "timeline.last_frame"),
         ("F8", "modify.convert_to_symbol"),
+        ("Ctrl+F8", "library.new_symbol"),
         ("Ctrl+Enter", "control.test_movie"),
         ("Ctrl+B", "modify.break_apart"),
         ("Ctrl+Shift+Z", "modify.remove_transform"),
@@ -1881,7 +2171,10 @@ fn mask_layers_reveal_hide_pick_and_move_as_a_group() {
     let bg = px(&s, 500, 500);
     assert_eq!(px(&s, 10, 10), bg, "masked away");
     assert_ne!(px(&s, 60, 60), bg, "revealed");
-    run(&mut s, "layer.toggle_lock", json!({"layer": mask.0}));
+    // A new mask is locked, as Animate leaves it (#429): its edge stays off the stage and its
+    // shapes can't be picked until it is unlocked.
+    assert_eq!(r["locked"], true);
+    assert!(s.timeline().layer(mask).is_some_and(|l| l.locked));
     assert_eq!(s.hit_test(Vec2::new(10.0, 10.0), 0.0), None);
     assert_eq!(s.hit_test(Vec2::new(60.0, 60.0), 0.0).map(|(l, _)| l), Some(art));
 
@@ -2271,6 +2564,84 @@ fn video_export_streams_frames_to_ffmpeg_or_explains_how_to_get_it() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn video_export_failed_or_cancelled_leaves_existing_file_intact() {
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let dir = Dir(std::env::temp_dir().join(format!("anicraft-video-atomic-{}-{}", std::process::id(), crate::vfs::random_suffix())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let leftovers = || -> Vec<String> {
+        std::fs::read_dir(&dir.0)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".anicraft-video-"))
+            .collect()
+    };
+    let mut s = Session::new(sample::demo());
+    let kept = dir.0.join("kept.webm");
+    let sentinel = b"keep-me-intact";
+    std::fs::write(&kept, sentinel).unwrap();
+
+    // A failing program that writes partial output to its last argument and exits non-zero must
+    // leave the existing file unchanged and clean up its temporary sibling file.
+    #[cfg(any(unix, windows))]
+    {
+        #[cfg(windows)]
+        let fail_prog = {
+            let p = dir.0.join("fail-ffmpeg.cmd");
+            std::fs::write(&p, "@echo off\r\n:loop\r\nif \"%~2\"==\"\" goto done\r\nshift\r\ngoto loop\r\n:done\r\necho partial>\"%~1\"\r\necho encoder failed 1>&2\r\nexit /b 1\r\n").unwrap();
+            p
+        };
+        #[cfg(unix)]
+        let fail_prog = {
+            let p = dir.0.join("fail-ffmpeg.sh");
+            std::fs::write(&p, "#!/bin/sh\nlast=\"\"\nfor a in \"$@\"; do last=\"$a\"; done\nprintf 'partial' > \"$last\"\necho 'encoder failed' >&2\nexit 1\n").unwrap();
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o700)).unwrap();
+            p
+        };
+        let err = s.execute("file.export_video", &json!({"path": kept.display().to_string(), "ffmpeg": fail_prog.display().to_string(), "from": 0, "to": 1, "scale": 0.1, "confirm": true})).unwrap_err();
+        assert!(err.to_string().contains("encoder failed"), "{err}");
+        assert_eq!(std::fs::read(&kept).unwrap(), sentinel, "a failing export must leave the existing file intact");
+        assert!(leftovers().is_empty(), "leftover temp files after failure: {:?}", leftovers());
+    }
+
+    // Missing ffmpeg also leaves the existing file intact and creates no temporary sibling.
+    let missing_prog = dir.0.join("no-such-ffmpeg");
+    assert!(s.execute("file.export_video", &json!({"path": kept.display().to_string(), "ffmpeg": missing_prog.display().to_string(), "from": 0, "to": 1, "scale": 0.1, "confirm": true})).is_err());
+    assert_eq!(std::fs::read(&kept).unwrap(), sentinel);
+    assert!(leftovers().is_empty(), "leftover temp files after missing ffmpeg: {:?}", leftovers());
+
+    // Where ffmpeg is available, verify cancellation keeps the existing file and success replaces it.
+    let program = std::env::var("ANICRAFT_FFMPEG").unwrap_or_else(|_| "ffmpeg".into());
+    let have = std::process::Command::new(&program).arg("-version").stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status().is_ok_and(|st| st.success());
+    if !have {
+        eprintln!("no ffmpeg here: only the failing-export path was tested");
+        return;
+    }
+
+    let stop = std::sync::Arc::new(crate::publish::Control::default());
+    stop.cancel();
+    s.job = Some(stop);
+    let cancelled = s.execute("file.export_video", &json!({"path": kept.display().to_string(), "from": 0, "to": 5, "scale": 0.1, "confirm": true}));
+    s.job = None;
+    assert!(matches!(cancelled, Err(EngineError::Cancelled)), "{cancelled:?}");
+    assert_eq!(std::fs::read(&kept).unwrap(), sentinel, "a cancelled export must leave the existing file intact");
+    assert!(leftovers().is_empty(), "leftover temp files after cancel: {:?}", leftovers());
+
+    let v = run(&mut s, "file.export_video", json!({"path": kept.display().to_string(), "from": 0, "to": 2, "scale": 0.1, "confirm": true}));
+    assert_eq!(v["frames"], 3);
+    let bytes = std::fs::read(&kept).unwrap();
+    assert_ne!(bytes.as_slice(), sentinel, "a successful export replaces the existing file");
+    assert!(bytes.starts_with(&[0x1A, 0x45, 0xDF, 0xA3]), "replaced file should be a WebM container");
+    assert!(leftovers().is_empty(), "leftover temp files after success: {:?}", leftovers());
+}
+
 /// An 8×8 solid red JPEG (made with ffmpeg for this test).
 const TINY_JPEG_HEX: &str = "ffd8ffe000104a46494600010200000100010000fffe000f4c61766336332e322e31303000ffdb0043000804040404040505050505050606060606060606060606060607070708080807070706060707080808080909090808080809090a0a0a0c0c0b0b0e0e0e111114ffc4004c0001010000000000000000000000000000000601010100000000000000000000000000000607100100000000000000000000000000000000110100000000000000000000000000000000ffc00011080008000803012200021100031100ffda000c03010002110311003f008b004d7f7fffd9";
 
@@ -2333,6 +2704,39 @@ fn images_import_as_bitmaps_render_save_and_export() {
     // Anything else is refused cleanly.
     std::fs::write(dir.join("fake.png"), b"not an image").unwrap();
     assert!(s.execute("file.import", &json!({"path": dir.join("fake.png").display().to_string()})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn bmp_webp_and_gif_import_to_stage_and_library() {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Format, Image};
+    let dir = std::env::temp_dir().join(format!("anicraft-bmp-import-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 0, 255];
+    let rgb: Vec<u8> = rgba.as_chunks::<4>().0.iter().flat_map(|p| [p[0], p[1], p[2]]).collect();
+    let bmp_path = dir.join("sprite.bmp");
+    std::fs::write(&bmp_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgb, rgb).unwrap(), Format::Bmp, &EncodeOptions::default()).unwrap()).unwrap();
+    let webp_path = dir.join("sprite.webp");
+    std::fs::write(&webp_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::WebP, &EncodeOptions::default()).unwrap()).unwrap();
+    let gif_path = dir.join("sprite.gif");
+    std::fs::write(&gif_path, craft_image_codecs::encode(&Image::from_u8(2, 2, ChannelLayout::Rgba, rgba.to_vec()).unwrap(), Format::Gif, &EncodeOptions::default()).unwrap()).unwrap();
+
+    let mut s = Session::default();
+    let v = run(&mut s, "file.import", json!({"path": bmp_path.display().to_string(), "x": 10, "y": 20}));
+    assert_eq!((v["width"].as_f64(), v["height"].as_f64()), (Some(2.0), Some(2.0)));
+    assert_eq!(s.doc.bitmaps.len(), 1);
+    assert!(s.doc.bitmaps[0].png.starts_with(b"\x89PNG"));
+    assert_eq!(s.doc.bitmaps[0].pixels().unwrap().rgba, rgba);
+
+    let v = run(&mut s, "file.import_to_library", json!({"path": webp_path.display().to_string()}));
+    assert_eq!((v["width"].as_u64(), v["height"].as_u64()), (Some(2), Some(2)));
+    let v = run(&mut s, "file.import_to_library", json!({"path": gif_path.display().to_string()}));
+    assert_eq!((v["width"].as_u64(), v["height"].as_u64()), (Some(2), Some(2)));
+    assert_eq!(s.doc.bitmaps.len(), 3);
+
+    let v = run(&mut s, "file.drop", json!({"path": bmp_path.display().to_string(), "to": "stage", "x": 50, "y": 40}));
+    assert_eq!(v["elements"].as_array().map(Vec::len), Some(1), "{v}");
+    assert_eq!(s.doc.bitmaps.len(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

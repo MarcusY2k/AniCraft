@@ -6,7 +6,7 @@ use crate::menus;
 use crate::theme::{SQUARE, T, TARGET, Type, color, font, text, to_color32, with_type};
 use anicraft_engine::doc::{Layer, LayerId, LayerKind, TweenKind};
 use crate::a11y::{self, Named};
-use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, WidgetType, pos2, vec2};
+use egui::{Align2, Color32, Rect, Sense, Stroke, StrokeKind, Role, pos2, vec2};
 use serde_json::json;
 use std::sync::Arc;
 
@@ -190,6 +190,15 @@ pub enum TlDrag {
     Span { layer: LayerId, start: u32, end: u32, to: u32 },
 }
 
+/// An in-progress drag of a layer by its name (#407), with the filter root that was in effect
+/// when the drag started so View Only the Active Layer keeps an active folder's rows available
+/// to drop on while a child is dragged (#653).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerDrag {
+    pub layer: LayerId,
+    pub filter_root: LayerId,
+}
+
 /// Where a layer dragged by its name lands (#407), as `layer.move` takes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayerDrop {
@@ -300,6 +309,14 @@ pub fn join_motion(app: &mut App, to: Option<u32>) {
     }
 }
 
+/// Ctrl- or Shift-click on a layer's name, or Shift+Up/Down on the timeline (#512): runs
+/// `layer.select` with `add`, and says how many layers are selected now.
+pub fn pick_layers(app: &mut App, params: serde_json::Value) {
+    if let Some(n) = app.run("layer.select", params).and_then(|v| v["layers"].as_array().map(Vec::len)) {
+        app.status_ok(trn!("{n} layer selected", "{n} layers selected", n));
+    }
+}
+
 /// Range params for the frame commands when frames are selected: `{layers, frame, count}`.
 pub fn range_params(app: &App) -> Option<serde_json::Value> {
     let sel = app.frame_sel?;
@@ -349,6 +366,12 @@ pub fn follow_playhead(app: &mut App) {
     }
 }
 
+/// Whether the "1–9 of 16 layers" count, starting at `left`, clears the parenting toggle that
+/// ends at `toggle_right` (#523). Otherwise it is not drawn: nothing in the header overlaps.
+fn layer_count_fits(left: f32, toggle_right: f32) -> bool {
+    left >= toggle_right + 4.0
+}
+
 /// The width a layer's name may take: from where it starts to where the row's toggles begin,
 /// less the room its "has selected artwork" mark needs. Never negative.
 fn name_room(name_x: f32, toggles_left: f32, mark: f32) -> f32 {
@@ -360,6 +383,26 @@ fn elided_name(p: &egui::Painter, name: &str, color: Color32, width: f32) -> std
     let mut job = egui::text::LayoutJob::simple_singleline(name.to_owned(), font(Type::Body), color);
     job.wrap = egui::text::TextWrapping { max_width: width.max(1.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
     p.layout_job(job)
+}
+
+/// Params for Reverse Frames and Convert to Frame-by-Frame (ADR 0140). Reverse Frames takes
+/// the selected frames when there are several, else the whole active layer; the conversion
+/// takes the tweens the selection touches, else the one at the playhead. `None`: neither.
+pub fn frame_ops_params(app: &App, id: &str) -> Option<serde_json::Value> {
+    let range = range_params(app).filter(|p| p["count"].as_u64().is_some_and(|n| n > 1));
+    match id {
+        "timeline.reverse_frames" => Some(range.unwrap_or_else(|| json!({}))),
+        "timeline.convert_to_frame_by_frame" => Some(range.unwrap_or_else(|| json!({"frame": app.s.frame, "count": 1}))),
+        _ => None,
+    }
+}
+
+/// Whether the active layer has something Reverse Frames (`tweens`: Convert to Frame-by-Frame)
+/// could act on: two keyframes or a motion tween; a tween or a motion tween.
+pub fn has_frame_ops(app: &App, tweens: bool) -> bool {
+    let Some(l) = app.s.active_layer() else { return false };
+    let moving = l.keyframes.iter().any(|k| k.motion.is_some() || k.tween.is_some());
+    if tweens { moving } else { moving || l.keyframes.len() > 1 }
 }
 
 /// Frame commands that act on the frame selection.
@@ -392,7 +435,7 @@ pub fn icon_button_wide(ui: &mut egui::Ui, tip: &str, on: Option<bool>, icon: Ic
     };
     ui.painter().rect_filled(rect, T.rc(), bg);
     icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), icon, if active { T.on_active } else if resp.hovered() { T.icon_hot } else { T.icon });
-    a11y::control(ui, &resp, WidgetType::Button, tip, on);
+    a11y::control(ui, &resp, Role::Button, tip, on);
     resp.on_hover_text(tip)
 }
 
@@ -544,10 +587,28 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // sideways wheels / trackpad swipes scroll the frames (egui turns Shift+wheel into a
     // horizontal delta). Anywhere over the timeline, rows and cells included. Only visible
     // rows and columns are painted, so cost is independent of document size.
-    // Rows are the layers not inside a closed folder (`rows[r]` is row r's layer index).
+    // Rows are the layers not inside a closed folder (`rows[r]` is row r's layer index), or
+    // with View Only the Active Layer on, the active layer alone — or the active folder with
+    // the layers inside it, still respecting closed folders (#529, #653). While a layer drag is
+    // in progress, keep the filter root that was in effect when it started so dragging a child
+    // out of an active folder still has sibling rows to drop on.
+    let filter_root = app.tl_layer_drag.map_or(app.s.layer, |d| d.filter_root);
     let rows: Vec<usize> = {
         let tl = app.s.timeline();
-        (0..tl.layers.len()).filter(|&i| !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f))).collect()
+        if app.tl_only_active {
+            match tl.layers.iter().enumerate().find(|(_, l)| l.id == filter_root).or_else(|| tl.layers.iter().enumerate().find(|(_, l)| l.id == app.s.layer)) {
+                Some((ai, layer)) if layer.kind == LayerKind::Folder => {
+                    let active = layer.id;
+                    (0..tl.layers.len())
+                        .filter(|&i| (i == ai || tl.is_inside(i, active)) && !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f) && !tl.is_inside(ai, *f)))
+                        .collect()
+                }
+                Some((ai, _)) => vec![ai],
+                None => Vec::new(),
+            }
+        } else {
+            (0..tl.layers.len()).filter(|&i| !app.tl_collapsed.iter().any(|f| tl.is_inside(i, *f))).collect()
+        }
     };
     let n_layers = rows.len();
     // Each row is its layer's height (100, 200 or 300 % of a normal or short row, ADR 0061).
@@ -601,11 +662,37 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let ruler = Rect::from_min_max(grid.left_top(), pos2(grid.right(), grid.top() + RULER_H));
     painter.rect_filled(ruler, 0.0, T.panel_alt);
     painter.rect_filled(Rect::from_min_max(body.left_top(), pos2(grid.left(), ruler.bottom())), 0.0, T.panel_alt);
-    let heading = painter.text(pos2(body.left() + 10.0, ruler.center().y), Align2::LEFT_CENTER, tr!("Layers"), font(Type::Heading), color(Type::Heading));
-    // The parenting view's toggle sits beside the heading, as in Animate (ADR 0113).
+    let header_side = TOGGLE.min(RULER_H);
+    let all_layers_head =
+        |k: f32| Rect::from_center_size(pos2(grid.left() - 16.0 - k * (TOGGLE + 2.0), ruler.center().y), vec2(header_side, header_side));
+    let eye_left = all_layers_head(2.0).left();
+    // Drop the "Layers" heading when it would push the toggles into the all-layers eye (#653).
+    let heading_galley = painter.layout_no_wrap(tr!("Layers").to_string(), font(Type::Heading), color(Type::Heading));
+    let (hw, hh) = (heading_galley.rect.width(), heading_galley.rect.height());
+    let heading_pos = pos2(body.left() + 10.0, ruler.center().y - hh * 0.5);
+    let heading = Rect::from_min_size(heading_pos, vec2(hw, hh));
+    let show_heading = heading.right() + 8.0 + 2.0 * header_side + 2.0 <= eye_left - 4.0;
+    if show_heading {
+        painter.galley(heading_pos, heading_galley, color(Type::Heading));
+    }
+    // The parenting view's toggle sits beside the heading (or at the left edge when narrow), as
+    // in Animate (ADR 0113).
+    let toggle_left = if show_heading { heading.right() + 8.0 } else { body.left() + 6.0 };
+    let parent_toggle = Rect::from_center_size(pos2(toggle_left + header_side * 0.5, ruler.center().y), vec2(header_side, header_side));
+    crate::parenting::head_toggle(app, ui, &painter, parent_toggle);
+    // View Only the Active Layer (#529), after it: the other rows go until it is clicked again.
+    let only_toggle = parent_toggle.translate(vec2(header_side + 2.0, 0.0));
     {
-        let side = TOGGLE.min(RULER_H);
-        crate::parenting::head_toggle(app, ui, &painter, Rect::from_center_size(pos2(heading.right() + 8.0 + side * 0.5, ruler.center().y), vec2(side, side)));
+        let on = app.tl_only_active;
+        let r = ui.interact(only_toggle, ui.scope_id().with("only_active_layer"), Sense::click());
+        if r.hovered() || on {
+            painter.rect_filled(only_toggle, T.rc(), if on { T.accent_dim } else { T.hover });
+        }
+        icons::paint(&painter, Rect::from_center_size(only_toggle.center(), vec2(15.0, 15.0)), Icon::ActiveLayer, if on { T.accent_text } else { T.text_dim });
+        a11y::control(ui, &r, Role::CheckBox, tr!("View only the active layer"), Some(on));
+        if r.on_hover_text(tr!("View only the active layer: hide the other layers' rows here (they stay on the stage). Click again to show every layer")).clicked() {
+            app.tl_only_active = !on;
+        }
     }
     // The eye, the padlock and the square above the columns they head show, lock or outline
     // every layer at once, as in Animate (#422). Each shows its other face once every layer
@@ -617,15 +704,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             let any = plain().next().is_some();
             (any && plain().all(|l| !l.visible), any && plain().all(|l| l.locked), any && plain().all(|l| l.outline))
         };
-        let side = TOGGLE.min(RULER_H);
-        let head = |k: f32| Rect::from_center_size(pos2(grid.left() - 16.0 - k * (TOGGLE + 2.0), ruler.center().y), vec2(side, side));
         let hover = ui.input(|inp| inp.pointer.hover_pos());
         for (k, id, salt, name, away) in [
             (2.0, "layer.toggle_visible", "eye", if all_hidden { tr!("Show all layers") } else { tr!("Hide all layers") }, all_hidden),
             (1.0, "layer.toggle_lock", "lock", if all_locked { tr!("Unlock all layers") } else { tr!("Lock all layers") }, all_locked),
             (0.0, "layer.toggle_outline", "outline", if all_outline { tr!("Show all layers as artwork") } else { tr!("Show all layers as outlines") }, all_outline),
         ] {
-            let r = head(k);
+            let r = all_layers_head(k);
             if hover.is_some_and(|h| r.contains(h)) {
                 painter.rect_filled(r, T.rc(), T.hover);
             }
@@ -643,8 +728,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     }
                 }
             }
-            let rr = ui.interact(r, ui.id().with(("all_layers", salt)), Sense::click());
-            a11y::control(ui, &rr, WidgetType::Button, name, None);
+            let rr = ui.interact(r, ui.scope_id().with(("all_layers", salt)), Sense::click());
+            a11y::control(ui, &rr, Role::Button, name, None);
             if rr.on_hover_text(name).clicked() {
                 app.run(id, json!({"all": true}));
             }
@@ -673,7 +758,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             gp.line_segment([pos2(cx, ruler.bottom() - 3.0), pos2(cx, ruler.bottom())], Stroke::new(1.0, T.border));
         }
     }
-    let ruler_resp = ui.interact(ruler, ui.id().with("ruler"), a11y::pointer_only());
+    let ruler_resp = ui.interact(ruler, ui.scope_id().with("ruler"), a11y::pointer_only());
     let playhead = f64::from(app.s.frame + 1);
     ruler_resp.widget_info(|| egui::WidgetInfo::slider(true, playhead, tr!("Playhead (frame ruler)")));
     if (ruler_resp.clicked() || ruler_resp.dragged())
@@ -681,6 +766,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         && let Some(p) = ruler_resp.interact_pointer_pos() {
             app.playing = false;
             app.run("timeline.goto", json!({"frame": playhead_target(frame_at(p.x), app.s.frame_count())}));
+            // The ruler is no layer's frame: a click or drag on it leaves no frames selected,
+            // also when the playhead stays inside the selection (#195, after outside PR #222).
+            // The frame keys then act as they do with no selection, as in Animate: F5, Shift+F5
+            // and Shift+F6 on every layer that reaches the playhead, F6 and F7 on the active
+            // layer (ADR 0131).
+            app.frame_sel = None;
         }
     // The onion menu on a right-click, as the markers live here (ADR 0047).
     ruler_resp.context_menu(|ui| crate::onion::menu(app, ui));
@@ -700,6 +791,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // rows
     let layers = app.s.timeline().layers.clone();
     let active = app.s.layer;
+    // The layers selected together (Ctrl- and Shift-click, #512): the active one among them.
+    let picked = app.s.picked_layers();
     // Layers with selected artwork show a square in their colour after the name, as in
     // Animate: a selection can span layers (ADR 0044).
     let holding = app.s.selection.layers();
@@ -732,7 +825,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         drop_rows.push((row, layer.id));
         let left = Rect::from_min_max(row.left_top(), pos2(grid.left(), row.bottom()));
         let is_active = layer.id == active;
-        painter.rect_filled(left, 0.0, if is_active { T.accent_dim } else if r % 2 == 0 { T.panel } else { T.panel_alt });
+        let is_picked = is_active || picked.contains(&layer.id);
+        painter.rect_filled(left, 0.0, if is_picked { T.accent_dim } else if r % 2 == 0 { T.panel } else { T.panel_alt });
         // The layer's colour as a full-height edge bar.
         painter.rect_filled(Rect::from_min_size(left.left_top(), vec2(4.0, rh)), 0.0, to_color32(layer.color));
         // Layers are indented under the folders and masks that hold them. Folders carry a
@@ -838,19 +932,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if let Some(col) = parent_col {
             // The name gives way to the column: what is under it is painted over.
             let until = attach_t.or(speaker).or(onion_t).unwrap_or(eye).left() - 1.0;
-            painter.rect_filled(Rect::from_min_max(pos2(col.left - 2.0, left.top()), pos2(until.max(col.right), left.bottom())), 0.0, if is_active { T.accent_dim } else if r % 2 == 0 { T.panel } else { T.panel_alt });
+            painter.rect_filled(Rect::from_min_max(pos2(col.left - 2.0, left.top()), pos2(until.max(col.right), left.bottom())), 0.0, if is_picked { T.accent_dim } else if r % 2 == 0 { T.panel } else { T.panel_alt });
             parent_dots.extend(crate::parenting::row(app, ui, &tl_now, layer, col, left.center().y, tg));
         }
         // The name is the row's handle too: drag it to move the layer (#407). The camera stays
         // on top.
-        let nr = ui.interact(name_rect, ui.id().with(("lname", layer.id.0)), if layer.kind == LayerKind::Camera { Sense::click() } else { Sense::click_and_drag() });
+        let nr = ui.interact(name_rect, ui.scope_id().with(("lname", layer.id.0)), if layer.kind == LayerKind::Camera { Sense::click() } else { Sense::click_and_drag() });
         if nr.drag_started_by(egui::PointerButton::Primary) && layer.kind != LayerKind::Camera {
-            app.tl_layer_drag = Some(layer.id);
-            if app.s.layer != layer.id {
+            app.tl_layer_drag = Some(LayerDrag { layer: layer.id, filter_root });
+            // A drag that starts on one of several selected layers takes them all.
+            if !is_picked {
                 app.run("layer.select", json!({"layer": layer.id.0}));
             }
         }
-        if app.tl_layer_drag == Some(layer.id) {
+        if app.tl_layer_drag.is_some_and(|d| d.layer == layer.id || (is_picked && picked.contains(&d.layer))) {
             painter.rect_filled(left, 0.0, T.accent.gamma_multiply(0.18));
         }
         // Screen readers hear the row as a selectable item, "Ball · layer", then its toggles.
@@ -871,7 +966,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if faded < 100 && !is_camera {
             painter.text(pos2(name_rect.right() - 2.0, name_rect.center().y), egui::Align2::RIGHT_CENTER, format!("{faded}%"), crate::theme::font(Type::DataSmall), T.text_faint);
         }
-        a11y::control(ui, &nr, WidgetType::SelectableLabel, &row_name, Some(is_active));
+        a11y::control(ui, &nr, Role::Button, &row_name, Some(is_picked));
         // Ctrl+F6 lands on the active layer, or on the top row shown when it is scrolled away
         // (rows are drawn top down, so the active row, when drawn, has the last word).
         if is_active || r == first_row {
@@ -885,23 +980,23 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
         }
         for (r, id, salt, label, on) in [(eye, "layer.toggle_visible", "eye", tr!("Show {name}", name = name), layer.visible), (lock, "layer.toggle_lock", "lock", tr!("Lock {name}", name = name), layer.locked), (outl, "layer.toggle_outline", "outline", tr!("Outline {name}", name = name), layer.outline)].into_iter().take(if is_camera { 2 } else { 3 }) {
-            let rr = ui.interact(r, ui.id().with((salt, layer.id.0)), Sense::click());
-            a11y::control(ui, &rr, WidgetType::Checkbox, &label, Some(on));
+            let rr = ui.interact(r, ui.scope_id().with((salt, layer.id.0)), Sense::click());
+            a11y::control(ui, &rr, Role::CheckBox, &label, Some(on));
             let rr = if salt == "outline" { rr.on_hover_text(tr!("View as outlines in the layer's colour (on the stage only)")) } else { rr };
             if rr.clicked() {
                 app.run(id, json!({"layer": layer.id.0}));
             }
         }
         if let Some(at) = attach_t {
-            let rr = ui.interact(at, ui.id().with(("attach", layer.id.0)), Sense::click());
-            a11y::control(ui, &rr, WidgetType::Checkbox, &tr!("Attach {name} to camera", name = name), Some(layer.attached));
+            let rr = ui.interact(at, ui.scope_id().with(("attach", layer.id.0)), Sense::click());
+            a11y::control(ui, &rr, Role::CheckBox, &tr!("Attach {name} to camera", name = name), Some(layer.attached));
             if rr.on_hover_text(tr!("Attach Layer to Camera: the layer stays where it is on screen while the camera moves (titles, HUDs)")).clicked() {
                 app.run("layer.set_attached", json!({"layer": layer.id.0}));
             }
         }
         if let Some(ot) = onion_t {
-            let rr = ui.interact(ot, ui.id().with(("onion", layer.id.0)), Sense::click());
-            a11y::control(ui, &rr, WidgetType::Checkbox, &tr!("Onion skin {name}", name = name), Some(layer.onion));
+            let rr = ui.interact(ot, ui.scope_id().with(("onion", layer.id.0)), Sense::click());
+            a11y::control(ui, &rr, Role::CheckBox, &tr!("Onion skin {name}", name = name), Some(layer.onion));
             if rr.on_hover_text(tr!("Onion skin this layer (Alt-click: this layer only, again: every layer)")).clicked() {
                 let solo = ui.input(|inp| inp.modifiers.alt);
                 if let Some(v) = app.run("layer.set_onion", json!({"layer": layer.id.0, "solo": solo})) {
@@ -916,13 +1011,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         // The colour chip on the row's edge: a click opens the layer's colour (ADR 0061).
         let chip = Rect::from_min_size(left.left_top(), vec2(8.0, rh));
-        let chip_r = ui.interact(chip, ui.id().with(("lcolor", layer.id.0)), Sense::click());
-        a11y::control(ui, &chip_r, WidgetType::Button, &tr!("Colour of {name}", name = name), None);
+        let chip_r = ui.interact(chip, ui.scope_id().with(("lcolor", layer.id.0)), Sense::click());
+        a11y::control(ui, &chip_r, Role::Button, &tr!("Colour of {name}", name = name), None);
         if chip_r.hovered() {
             painter.rect_filled(Rect::from_min_size(left.left_top(), vec2(7.0, rh)), 0.0, to_color32(layer.color));
         }
         let chip_r = chip_r.on_hover_text(tr!("Layer colour: its outlines and its bar on the timeline"));
-        let menu_id = egui::Id::new(("layer_colour", layer.id.0));
+        let menu_id = egui::Id::unique(("layer_colour", layer.id.0));
         if app.tl_color_open == Some(layer.id) {
             app.tl_color_open = None;
             egui::Popup::open_id(ui.ctx(), menu_id);
@@ -935,18 +1030,27 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             });
         }
         if let Some(sp) = speaker {
-            let rr = ui.interact(sp, ui.id().with(("mute", layer.id.0)), Sense::click());
-            a11y::control(ui, &rr, WidgetType::Checkbox, &tr!("Mute {name}", name = layer.name), Some(layer.muted));
+            let rr = ui.interact(sp, ui.scope_id().with(("mute", layer.id.0)), Sense::click());
+            a11y::control(ui, &rr, Role::CheckBox, &tr!("Mute {name}", name = layer.name), Some(layer.muted));
             let tip = if layer.muted { tr!("Unmute this layer's sounds") } else { tr!("Mute this layer's sounds (in playback and every export)") };
             if rr.on_hover_text(tip).clicked() {
                 app.run("layer.toggle_mute", json!({"layer": layer.id.0}));
             }
         }
         // As in Animate: a click on the name makes the layer active and selects its artwork.
+        // Ctrl-click adds the layer to the selected ones or takes it out, Shift-click takes
+        // every layer from the active one to it (#512).
         if nr.clicked() {
-            app.run("layer.select", json!({"layer": layer.id.0, "select": true}));
+            let add = ui.input(|inp| if inp.modifiers.shift { Some("range") } else if inp.modifiers.command { Some("toggle") } else { None });
+            match add {
+                Some(how) => pick_layers(app, json!({"layer": layer.id.0, "add": how})),
+                None => {
+                    app.run("layer.select", json!({"layer": layer.id.0, "select": true}));
+                }
+            }
         }
-        if nr.secondary_clicked() && app.s.layer != layer.id {
+        // A right-click on one of the selected layers keeps them, for the menu to act on.
+        if nr.secondary_clicked() && !is_picked {
             app.run("layer.select", json!({"layer": layer.id.0}));
         }
         if nr.double_clicked() {
@@ -959,8 +1063,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         }
         // The folder chevron opens and closes the folder (on top of the name's click target).
         if is_folder {
-            let cr = ui.interact(chevron, ui.id().with(("fold", layer.id.0)), Sense::click());
-            a11y::control(ui, &cr, WidgetType::CollapsingHeader, &tr!("Open {name}", name = layer.name), Some(open));
+            let cr = ui.interact(chevron, ui.scope_id().with(("fold", layer.id.0)), Sense::click());
+            a11y::control(ui, &cr, Role::DisclosureTriangle, &tr!("Open {name}", name = layer.name), Some(open));
             if cr.on_hover_text(if open { tr!("Close folder") } else { tr!("Open folder") }).clicked() && !app.tl_collapsed.remove(&layer.id) {
                 app.tl_collapsed.insert(layer.id);
             }
@@ -987,7 +1091,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 }
                 return;
             }
-            for id in ["layer.rename", "layer.new", "layer.new_folder", "layer.delete"] {
+            for id in ["layer.rename", "layer.new", "layer.new_folder", "layer.delete", "modify.layers_to_symbol"] {
                 menus::cmd_item(app, ui, id);
             }
             ui.separator();
@@ -1027,7 +1131,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             ui.separator();
             // Layer type, as check items: Mask (masks the layer below) and Masked.
             if menus::check_item(ui, tr!("Mask"), layer.kind == LayerKind::Mask, !is_folder) {
-                app.run("layer.toggle_mask", json!({"layer": layer.id.0}));
+                app.request("layer.toggle_mask", json!({"layer": layer.id.0}));
             }
             let can_mask = layer.kind == LayerKind::Normal && app.s.timeline().mask_above(i).is_some();
             if menus::check_item(ui, tr!("Masked"), masked, can_mask || masked) {
@@ -1059,8 +1163,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         if is_folder {
             // A folder has no frames: its row is a plain band across the timeline.
             cp.rect_filled(cells, 0.0, if is_active { T.row_active } else { T.panel_alt });
-            let fr = ui.interact(cells, ui.id().with(("fcells", layer.id.0)), Sense::click() - Sense::FOCUSABLE);
-            a11y::control(ui, &fr, WidgetType::Button, &tr!("{name} folder row", name = layer.name), None);
+            let fr = ui.interact(cells, ui.scope_id().with(("fcells", layer.id.0)), Sense::click() - Sense::FOCUSABLE);
+            a11y::control(ui, &fr, Role::Button, &tr!("{name} folder row", name = layer.name), None);
             if fr.clicked() && app.s.layer != layer.id {
                 app.run("layer.select", json!({"layer": layer.id.0}));
             }
@@ -1204,12 +1308,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             painter.rect_stroke(bg, T.rc(), Stroke::new(1.0, T.border), StrokeKind::Inside);
             painter.galley(bg.min + vec2(3.0, 2.0), galley, T.text);
         }
-        let cr = ui.interact(cells, ui.id().with(("cells", layer.id.0)), a11y::pointer_only());
+        let cr = ui.interact(cells, ui.scope_id().with(("cells", layer.id.0)), a11y::pointer_only());
         if is_active {
             // Where the active row's frames are drawn, for tests that point at them.
-            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new("tl_geometry"), (cells, grid.left() + pad, cell_w, scroll)));
+            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("tl_geometry"), (cells, grid.left() + pad, cell_w, scroll)));
         }
-        a11y::control(ui, &cr, WidgetType::Button, &tr!("Frames of {name}", name = layer.name), None);
+        a11y::control(ui, &cr, Role::Button, &tr!("Frames of {name}", name = layer.name), None);
         if is_active {
             // Its keyframes and spans, one by one, for screen readers (ADR 0064).
             frame_nodes(app, ui, &cr, layer, x_of, y);
@@ -1272,13 +1376,34 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             }
             app.run("timeline.goto", json!({"frame": frame}));
         };
+        // The selection as it was before this press: whether a drag moves selected keyframes
+        // is decided by it, not by the cell the press itself selected.
+        let before_press = egui::Id::unique("tl_before_press");
+        // A press puts the selection and the playhead on the cell at once, as in Animate (#561),
+        // rather than on release. Not on selected keyframes (a drag moves them), with Shift or
+        // Ctrl (decided on release), or on a span's end (a drag resizes it).
+        if cr.is_pointer_button_down_on()
+            && ui.input(|inp| inp.pointer.primary_pressed())
+            && app.tl_drag == TlDrag::None
+            && let Some(p) = ui.input(|inp| inp.pointer.press_origin())
+        {
+            ui.data_mut(|d| d.insert_temp(before_press, app.frame_sel));
+            let f = frame_at(p.x);
+            let m = ui.input(|inp| inp.modifiers);
+            let grab = app.frame_sel.is_some_and(|s| s.contains(&layers, i, f) && s.has_keys(&layers));
+            if !grab && !m.shift && !m.command && span_end_at(p.x).is_none() {
+                app.frame_sel = Some(whole_motion_span(layer, f).unwrap_or(FrameSel::cell(layer.id, f)));
+                select_here(app, f);
+            }
+        }
         // Press on selected frames that hold keyframes: drag them. Elsewhere: select a range.
         if cr.drag_started()
             && app.tl_drag == TlDrag::None
             && let Some(p) = ui.input(|inp| inp.pointer.press_origin())
         {
             let f = frame_at(p.x);
-            let grab = app.frame_sel.filter(|s| s.contains(&layers, i, f) && s.has_keys(&layers));
+            let was = ui.data(|d| d.get_temp::<Option<FrameSel>>(before_press)).unwrap_or(app.frame_sel);
+            let grab = was.filter(|s| s.contains(&layers, i, f) && s.has_keys(&layers));
             // A motion tween span is picked whole by a press, as in Animate, and drags away
             // whole (Ctrl starts a frame selection inside it instead).
             let span = whole_motion_span(layer, f).filter(|_| grab.is_none() && !ui.input(|inp| inp.modifiers.command));
@@ -1309,6 +1434,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     let row = rows.get(r.min(rows.len().saturating_sub(1))).copied().unwrap_or(0);
                     if let Some(l) = layers.get(row) {
                         sel.head = (l.id, f);
+                    }
+                    // The playhead follows the selection's end as it is dragged (#561).
+                    if app.s.frame != f {
+                        app.run("timeline.goto", json!({"frame": f}));
                     }
                 }
                 (TlDrag::Move { grab, grab_row, .. }, Some(sel)) => {
@@ -1421,7 +1550,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             for id in ["timeline.cut_frames", "timeline.copy_frames", "timeline.paste_frames"] {
                 menus::cmd_item(app, ui, id);
             }
+            for id in ["timeline.reverse_frames", "timeline.convert_to_frame_by_frame"] {
+                menus::cmd_item(app, ui, id);
+            }
             ui.separator();
+            let here = app.s.active_layer().and_then(|l| l.keyframe_at(app.s.frame));
+            // A sound on these frames: cut it at the playhead, or shape it (ADR 0039, 0140).
+            if here.is_some_and(|k| k.sound.is_some()) {
+                menus::cmd_item(app, ui, "sound.split");
+                if ui.button(tr!("Edit Envelope…")).clicked() {
+                    crate::envelope::open(app);
+                    ui.close();
+                }
+                ui.separator();
+            }
             let here = app.s.active_layer().and_then(|l| l.keyframe_at(app.s.frame));
             if here.is_some_and(|k| k.motion.is_some()) {
                 if ui.button(tr!("Motion Editor")).clicked() {
@@ -1479,9 +1621,12 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // A layer dragged by its name (#407): a line shows where it will land, a folder lights up
     // when it goes inside. Released there it moves in one undo step; Esc, or a release away
     // from the layers, leaves it where it was.
-    if let Some(dragged) = app.tl_layer_drag {
+    if let Some(drag) = app.tl_layer_drag {
+        let dragged = drag.layer;
         let (pointer, down, cancel) = ui.input(|i| (i.pointer.latest_pos(), i.pointer.primary_down(), i.key_pressed(egui::Key::Escape)));
         let index_of = |id: LayerId| tl_now.layers.iter().position(|l| l.id == id);
+        // One of several selected layers takes the others along (#512).
+        let moving: Vec<LayerId> = if picked.contains(&dragged) { picked.clone() } else { vec![dragged] };
         let targets: Vec<DropRow> = drop_rows
             .iter()
             .enumerate()
@@ -1494,7 +1639,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     id: *id,
                     folder: tl_now.layers.get(i).is_some_and(|l| l.kind == LayerKind::Folder),
                     first_child: next.filter(|c| index_of(*c).is_some_and(|ci| tl_now.is_inside(ci, *id))),
-                    dragged: *id == dragged || tl_now.is_inside(i, dragged),
+                    dragged: moving.iter().any(|m| *id == *m || tl_now.is_inside(i, *m)),
                 })
             })
             .collect();
@@ -1505,7 +1650,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         } else if !down {
             app.tl_layer_drag = None;
             if let Some(t) = target {
-                app.run("layer.move", t.params(dragged));
+                let mut p = t.params(dragged);
+                if let [_, _, ..] = moving.as_slice() {
+                    p["layers"] = json!(moving.iter().map(|l| l.0).collect::<Vec<_>>());
+                }
+                if let Some(n) = app.run("layer.move", p).and_then(|v| v["moved"].as_u64()) {
+                    app.status_ok(trn!("Moved {n} layer — {undo} to undo", "Moved {n} layers — {undo} to undo", n, undo = app.undo_key()));
+                }
             }
         } else {
             ui.ctx().set_cursor_icon(if target.is_some() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::NoDrop });
@@ -1551,7 +1702,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // room, as in Animate; a double-click puts it back. Kept in the preferences.
     {
         let split = Rect::from_min_max(pos2(grid.left() - 2.0, body.top()), pos2(grid.left() + 3.0, rows_bottom));
-        let sid = ui.id().with("layer_column_split");
+        let sid = ui.scope_id().with("layer_column_split");
         let sr = ui.interact(split, sid, Sense::click_and_drag());
         ui.ctx().accesskit_node_builder(sid, |node| {
             node.set_role(egui::accesskit::Role::Splitter);
@@ -1620,15 +1771,33 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let footer = Rect::from_min_max(pos2(body.left(), body.bottom() - FOOTER_H), pos2(grid.left(), body.bottom()));
     if n_layers > rows_visible {
         let more = trn!("{first}–{last} of {n} layer", "{first}–{last} of {n} layers", n_layers, first = first_row + 1, last = (first_row + rows_visible).min(n_layers));
-        // In the "Layers" header row, never over a layer row.
-        painter.text(pos2(grid.left() - 8.0, ruler.center().y), Align2::RIGHT_CENTER, more, font(Type::Caption), color(Type::Caption));
+        // In the "Layers" header row, never over a layer row, and in the gap between the
+        // parenting toggle and the buttons that head the columns (#523, outside PR #535). In a
+        // column too narrow for it, the heading says it on hover and to screen readers.
+        let tint = color(Type::Caption);
+        let label = painter.layout_no_wrap(more.clone(), font(Type::Caption), tint);
+        let (lw, lh) = (label.rect.width(), label.rect.height());
+        let at = pos2(all_layers_head(2.0).left() - 4.0 - lw, ruler.center().y - lh * 0.5);
+        let fits = layer_count_fits(at.x, only_toggle.right());
+        let label_rect = Rect::from_min_max(at, pos2(at.x + lw, at.y + lh));
+        if fits {
+            painter.galley(at, label, tint);
+        }
+        let fallback = if show_heading {
+            heading
+        } else {
+            Rect::from_min_max(pos2(only_toggle.right() + 1.0, ruler.top()), pos2((eye_left - 1.0).max(only_toggle.right() + 2.0), ruler.bottom()))
+        };
+        let response = ui.interact(if fits { label_rect } else { fallback }, ui.scope_id().with("layer_range"), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(Role::Label, true, &more));
+        if !fits {
+            response.on_hover_text(more);
+        }
     }
     {
         painter.rect_filled(footer, 0.0, T.panel_alt);
         painter.line_segment([footer.left_top(), footer.right_top()], Stroke::new(1.0, T.border));
-        // Icon buttons only (as the timeline header since #256), so they fit the layer column
-        // at any size and in any language: New Layer and Delete on the left as in Animate, New
-        // Folder, Up and Down on the right. Each is named by its tooltip for screen readers.
+        // Creation and deletion on the left, layer ordering on the right.
         let footer_button = |ui: &mut egui::Ui, icon: Icon, tip: &str, enabled: bool| -> bool {
             let (r, resp) = ui.allocate_exact_size(vec2(TARGET, TARGET), if enabled { Sense::click() } else { Sense::hover() });
             if enabled && resp.hovered() {
@@ -1642,26 +1811,32 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 T.icon
             };
             icons::paint(ui.painter(), Rect::from_center_size(r.center(), vec2(16.0, 16.0)), icon, colour);
-            a11y::control(ui, &resp, WidgetType::Button, tip, None);
+            a11y::control(ui, &resp, Role::Button, tip, None);
             resp.on_hover_text(tip).clicked()
         };
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(footer.shrink2(vec2(6.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        child.spacing_mut().item_spacing.x = 2.0;
+        let gap = 2.0;
+        // At the narrowest width, keep all five targets and a gap between the groups.
+        let required = 5.0 * TARGET + 5.0 * gap;
+        let inset = ((footer.width() - required) * 0.5).clamp(0.0, 6.0);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(footer.shrink2(vec2(inset, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+        child.spacing_mut().item_spacing.x = gap;
         if footer_button(&mut child, Icon::Plus, tr!("New layer"), true) {
             app.run("layer.new", json!({}));
+        }
+        if footer_button(&mut child, Icon::FolderPlus, tr!("New folder above the active layer (several selected layers go into it)"), true) {
+            app.request("layer.new_folder", json!({}));
         }
         if footer_button(&mut child, Icon::Trash, tr!("Delete layer"), layers.len() > 1) {
             app.request("layer.delete", json!({}));
         }
         child.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = gap;
             for (icon, id, tip) in [
                 (Icon::ChevronDown, "layer.move_down", tr!("Move layer down")),
                 (Icon::ChevronUp, "layer.move_up", tr!("Move layer up")),
-                (Icon::FolderPlus, "layer.new_folder", tr!("New folder above the active layer (move layers in under it with Up and Down)")),
             ] {
                 if footer_button(ui, icon, tip, true) {
-                    app.run(id, json!({}));
+                    app.request(id, json!({}));
                 }
             }
         });
@@ -1683,8 +1858,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     let max_s = (content - visible_cols as f32).max(0.0);
     let t = if max_s > 0.0 { (app.tl_scroll / max_s).clamp(0.0, 1.0) } else { 0.0 };
     let thumb = Rect::from_min_size(pos2(track.left() + t * travel, track.top()), vec2(thumb_w, track.height()));
-    let sr = ui.interact(bar, ui.id().with("tl_hscroll"), a11y::pointer_only());
-    a11y::control(ui, &sr, WidgetType::ScrollBar, tr!("Scroll the timeline"), None);
+    let sr = ui.interact(bar, ui.scope_id().with("tl_hscroll"), a11y::pointer_only());
+    a11y::control(ui, &sr, Role::ScrollBar, tr!("Scroll the timeline"), None);
     if sr.dragged() && max_s > 0.0 {
         app.tl_scroll = (app.tl_scroll + sr.drag_delta().x / travel * max_s).clamp(0.0, max_s);
     } else if sr.clicked()
@@ -1726,7 +1901,7 @@ fn color_menu(app: &mut App, ui: &mut egui::Ui, layer: LayerId, color: anicraft_
             } else if resp.hovered() {
                 ui.painter().rect_stroke(r, T.rc(), Stroke::new(1.0, T.text_dim), StrokeKind::Outside);
             }
-            a11y::control(ui, &resp, WidgetType::Button, &tr!("Layer colour {hex}", hex = c.to_hex()), Some(c.to_hex() == color.to_hex()));
+            a11y::control(ui, &resp, Role::Button, &tr!("Layer colour {hex}", hex = c.to_hex()), Some(c.to_hex() == color.to_hex()));
             if resp.clicked() {
                 app.run("layer.set_color", json!({"layer": layer.0, "color": c.to_hex()}));
             }
@@ -1735,7 +1910,7 @@ fn color_menu(app: &mut App, ui: &mut egui::Ui, layer: LayerId, color: anicraft_
     ui.separator();
     // Any other colour: typed as hex, or picked in Layer Properties.
     ui.horizontal(|ui| {
-        let id = ui.id().with(("layer_hex", layer.0));
+        let id = ui.scope_id().with(("layer_hex", layer.0));
         let mut hex = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| color.to_hex());
         let r = with_type(ui, Type::Data, |ui| ui.add(egui::TextEdit::singleline(&mut hex).desired_width(72.0).char_limit(9))).named(tr!("Layer colour as hex"));
         if r.changed() {
@@ -1758,12 +1933,12 @@ const FRAME_VIEW_MENU: &str = "tl_frame_view";
 /// The timeline's Frame View menu (ADR 0061), as in Animate: frame widths Tiny to Large (the
 /// zoom slider beside it sets any width between) and Short rows. View state.
 fn frame_view_button(app: &mut App, ui: &mut egui::Ui) {
-    let id = egui::Id::new(FRAME_VIEW_MENU);
+    let id = egui::Id::unique(FRAME_VIEW_MENU);
     let (rect, resp) = ui.allocate_exact_size(vec2(TARGET, TARGET), Sense::click());
     let hot = resp.hovered() || egui::Popup::is_id_open(ui.ctx(), id);
     ui.painter().rect_filled(rect, T.rc(), if hot { T.header } else { Color32::TRANSPARENT });
     icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(16.0, 16.0)), Icon::Layer, if hot { T.icon_hot } else { T.icon });
-    a11y::control(ui, &resp, WidgetType::Button, tr!("Frame view"), None);
+    a11y::control(ui, &resp, Role::Button, tr!("Frame view"), None);
     let resp = resp.on_hover_text(tr!("Frame view: frame width and row height"));
     if std::mem::take(&mut app.tl_frame_view_open) {
         egui::Popup::open_id(ui.ctx(), id);
@@ -1915,7 +2090,13 @@ fn waveform(p: &egui::Painter, doc: &anicraft_engine::doc::Document, fs: &anicra
     }
     let env = (!fs.effect.is_none()).then(|| fs.effect.points(fs.heard_seconds(snd, k.duration, doc.frame_count().saturating_sub(k.start), doc.stage.fps)));
     let rate = f64::from(dec.pcm.rate.max(1));
-    let total = if fs.looping { u64::MAX } else { len.saturating_mul(u64::from(fs.repeat.max(1))) };
+    // The part between its in and out points is what repeats (ADR 0140).
+    let (first, part) = fs.window(len);
+    let lead = fs.offset(len);
+    if part == 0 {
+        return true;
+    }
+    let total = if fs.looping { u64::MAX } else { part.saturating_mul(u64::from(fs.repeat.max(1))).saturating_sub(lead) };
     let per_point = f64::from(dec.pcm.rate) / f64::from(doc.stage.fps.max(1.0)) / f64::from(cell_w);
     let clip = p.clip_rect().intersect(span.shrink2(vec2(0.0, 1.0)));
     let (cy, h) = (clip.center().y, clip.height() * 0.5);
@@ -1929,17 +2110,7 @@ fn waveform(p: &egui::Painter, doc: &anicraft_engine::doc::Document, fs: &anicra
         }
         let b = b.min(total);
         // The source frames under this column, within one play of the sound.
-        let (s, n) = ((a % len) as usize, (b - a).min(len) as usize);
-        let range = if s + n <= len as usize {
-            dec.peaks.range(s, s + n)
-        } else {
-            let (p1, p2) = (dec.peaks.range(s, len as usize), dec.peaks.range(0, s + n - len as usize));
-            match (p1, p2) {
-                (Some((l1, h1)), Some((l2, h2))) => Some((l1.min(l2), h1.max(h2))),
-                (one, other) => one.or(other),
-            }
-        };
-        if let Some((lo, hi)) = range {
+        if let Some((lo, hi)) = crate::envelope::heard_range(&dec.peaks, (first, part, lead), a, b) {
             let g = env.as_deref().map_or(1.0, |pts| {
                 let (l, r) = crate::envelope::level_at(pts, a as f64 / rate);
                 l.max(r)
@@ -1996,7 +2167,10 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
             ui.spacing_mut().interact_size.x = digits as f32 * face.size * 0.62 + 2.0 * FIELD_PAD;
             ui.style_mut().override_font_id = Some(face);
             ui.visuals_mut().override_text_color = Some(T.accent_text);
-            ui.add(egui::DragValue::new(&mut go).range(1..=app.s.frame_count().max(1)).speed(0.25))
+            // A playhead on an empty cell past the last frame (a click there, #567) is shown as
+            // it is: clamping it into the range would count as an edit and pull the playhead back,
+            // dropping the cell's selection.
+            ui.add(egui::DragValue::new(&mut go).range(1..=app.s.frame_count().max(1)).clamp_existing_to_range(false).speed(0.25))
         })
         .inner
         .named(tr!("Current frame"))
@@ -2076,7 +2250,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                     app.run("timeline.create_shape_tween", json!({}));
                 }
                 if ui.selectable_label(false, tr!("Motion tween")).on_hover_text(tr!("Animate each property on its own curve")).clicked() {
-                    app.run("timeline.create_motion_tween", json!({}));
+                    app.invoke("timeline.create_motion_tween");
                 }
                 ui.separator();
                 if ui.selectable_label(false, tr!("Remove tween")).clicked() {
@@ -2096,7 +2270,7 @@ fn header(app: &mut App, ui: &mut egui::Ui) {
                     (tr!("Shape tween"), tr!("Morph this keyframe's shapes into the next keyframe's"), "timeline.create_shape_tween"),
                 ] {
                     if ui.selectable_label(false, label).on_hover_text(tip).clicked() {
-                        app.run(id, json!({}));
+                        app.invoke(id);
                     }
                 }
             })
@@ -2315,6 +2489,120 @@ mod tests {
         assert!(FrameSel { anchor: (LayerId(9), 0), head: (LayerId(1), 0) }.layers(&ls).is_empty());
     }
 
+    /// Each layer's length, in frames.
+    fn ends(app: &App) -> Vec<(LayerId, u32)> {
+        app.s.timeline().layers.iter().map(|l| (l.id, l.end_frame())).collect()
+    }
+
+    #[test]
+    fn ruler_onion_presets_enable_ghosts_and_keep_their_frame_ranges() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::new(anicraft_engine::doc::sample::demo()), Some(std::path::PathBuf::from("unused.png")));
+        app.s.frame = app.s.frame_count() / 2;
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 940.0) / app.prefs.ui_scale);
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update
+        };
+        let center = |tree: &egui::accesskit::TreeUpdate, label: &str| {
+            let bounds = tree.nodes.iter().find(|(_, node)| node.label() == Some(label)).and_then(|(_, node)| node.bounds())
+                .unwrap_or_else(|| panic!("no accessible bounds for {label}"));
+            pos2((bounds.x0 + bounds.x1) as f32 / 2.0, (bounds.y0 + bounds.y1) as f32 / 2.0) / ctx.pixels_per_point()
+        };
+        let click = |app: &mut App, pos, button| {
+            frame(app, vec![egui::Event::PointerMoved(pos)]);
+            let press = |pressed| egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE };
+            frame(app, vec![press(true)]);
+            frame(app, vec![press(false)])
+        };
+        let tree = frame(&mut app, Vec::new()).expect("initial accessibility tree");
+        let ruler = center(&tree, "Playhead (frame ruler)");
+        let playhead = app.s.frame;
+        let last = app.s.frame_count() - 1;
+
+        for (label, expected) in [
+            ("Onion 2", (playhead.saturating_sub(2), (playhead + 2).min(last))),
+            ("Onion 5", (playhead.saturating_sub(5), (playhead + 5).min(last))),
+            ("Onion All", (0, last)),
+        ] {
+            for enabled in [false, true] {
+                app.onion.ghosts = enabled;
+                click(&mut app, ruler, egui::PointerButton::Secondary);
+                let menu = frame(&mut app, Vec::new()).expect("ruler menu accessibility tree");
+                let preset = center(&menu, label);
+                click(&mut app, preset, egui::PointerButton::Primary);
+                assert_eq!(crate::onion::range(&app), expected, "{label}");
+                assert!(app.onion.ghosts, "{label} should enable onion skinning (was enabled: {enabled})");
+                assert!(!app.onion.edit_multiple);
+            }
+        }
+    }
+
+    /// Issue 195: a click on the playhead (the frame ruler) leaves no frames selected, also
+    /// when the playhead stays inside the selection, so F5 adds a frame to every layer; a click
+    /// on one layer's frame goes back to that layer. (Outside PR #222's test, for the behaviour
+    /// ADR 0131 settles on.)
+    #[test]
+    fn a_click_on_the_playhead_makes_frame_keys_act_on_every_layer() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::new(anicraft_engine::doc::sample::demo()), Some(std::path::PathBuf::from("unused.png")));
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1600.0, 940.0) / app.prefs.ui_scale);
+        let frame = |app: &mut App, events: Vec<egui::Event>| {
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect: Some(screen), events, ..Default::default() }, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update
+        };
+        let mut tree = None;
+        for _ in 0..3 {
+            tree = frame(&mut app, Vec::new()).or(tree);
+        }
+        let layers: Vec<LayerId> = app.s.timeline().layers.iter().filter(|l| l.kind != LayerKind::Folder).map(|l| l.id).collect();
+        assert!(layers.len() >= 2, "the sample has several layers: {layers:?}");
+        // The second layer is the active one, as after a click on its name, with a stretch of
+        // its frames selected that the click on the ruler lands inside.
+        app.s.layer = layers[1];
+        app.frame_sel = Some(FrameSel { anchor: (layers[1], 0), head: (layers[1], 40) });
+        frame(&mut app, Vec::new());
+        assert!(app.frame_sel.is_some(), "the playhead is inside the selection");
+        // The frame ruler, found by its name for screen readers.
+        let ppp = ctx.pixels_per_point();
+        let ruler = tree
+            .and_then(|t| t.nodes.into_iter().find(|(_, n)| n.label() == Some("Playhead (frame ruler)")))
+            .and_then(|(_, n)| n.bounds())
+            .map(|b| Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32) / ppp, pos2(b.x1 as f32, b.y1 as f32) / ppp))
+            .unwrap_or_else(|| panic!("no frame ruler on screen"));
+        // Click the ruler a little way in (frame 3 or so).
+        let at = pos2(ruler.left() + 40.0, ruler.center().y);
+        let press = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+        frame(&mut app, vec![egui::Event::PointerMoved(at)]);
+        frame(&mut app, vec![press(true)]);
+        frame(&mut app, vec![press(false)]);
+        frame(&mut app, Vec::new());
+        let f = app.s.frame;
+        assert!(f > 0 && f < 40, "the click moved the playhead, inside the selected stretch: {f}");
+        assert!(app.frame_sel.is_none(), "a click on the ruler leaves no frames selected");
+        let before = ends(&app);
+        let steps = app.s.history_len();
+        app.invoke("timeline.insert_frame");
+        assert_eq!(app.s.history_len(), steps + 1, "one undo step");
+        // The same as F5 on every layer at the playhead.
+        let all = ends(&app);
+        app.s.undo().expect("undo");
+        assert_eq!(ends(&app), before, "one undo takes it all back");
+        app.run("timeline.insert_frame", json!({"layers": layers.iter().map(|l| l.0).collect::<Vec<_>>(), "frame": f}));
+        assert_eq!(all, ends(&app), "F5 after a click on the playhead adds a frame on every layer");
+        app.s.undo().expect("undo");
+        assert!(before.iter().zip(&all).filter(|(b, a)| b != a).count() >= 2, "more than one layer grew: {before:?} → {all:?}");
+        // A click on one layer's frame (what the grid does) acts on that layer only again.
+        app.frame_sel = Some(FrameSel::cell(layers[1], f));
+        app.invoke("timeline.insert_frame");
+        let one = ends(&app);
+        assert_eq!(before.iter().zip(&one).filter(|(b, a)| b != a).map(|(b, _)| b.0).collect::<Vec<_>>(), vec![layers[1]]);
+    }
+
     use egui::{Event, Modifiers, PointerButton, Pos2};
 
     /// One frame of the whole app with these events; the cursor it asked for.
@@ -2421,7 +2709,7 @@ mod tests {
         app.run("timeline.insert_keyframe", json!({"layer": layer.0, "frame": 3}));
         app.s.set_frame(0);
         settle(&ctx, &mut app);
-        let Some((cells, x0, cell_w, scroll)) = ctx.data(|d| d.get_temp::<(egui::Rect, f32, f32, f32)>(egui::Id::new("tl_geometry"))) else { panic!("the timeline drew") };
+        let Some((cells, x0, cell_w, scroll)) = ctx.data(|d| d.get_temp::<(egui::Rect, f32, f32, f32)>(egui::Id::unique("tl_geometry"))) else { panic!("the timeline drew") };
         let at = |f: u32| pos2(x0 + (f as f32 - scroll) * cell_w + cell_w * 0.5, cells.center().y);
         let starts = |app: &App| app.s.active_layer().map(|l| l.keyframes.iter().map(|k| k.start).collect::<Vec<_>>()).unwrap_or_default();
         assert_eq!(starts(&app), vec![0, 3]);
@@ -2452,6 +2740,260 @@ mod tests {
         assert_eq!(starts(&app), vec![0, 3]);
     }
 
+    /// #561: a press on a cell selects it and moves the playhead there at once, before the
+    /// button is let go; dragging on, the playhead follows the selection's end.
+    #[test]
+    fn a_press_selects_at_once_and_the_playhead_follows_a_drag() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Timeline);
+        let layer = app.s.layer;
+        app.run("timeline.insert_frame", json!({"layer": layer.0, "frame": 0, "count": 11}));
+        app.s.set_frame(0);
+        settle(&ctx, &mut app);
+        let Some((cells, x0, cell_w, scroll)) = ctx.data(|d| d.get_temp::<(egui::Rect, f32, f32, f32)>(egui::Id::unique("tl_geometry"))) else { panic!("the timeline drew") };
+        let at = |f: u32| pos2(x0 + (f as f32 - scroll) * cell_w + cell_w * 0.5, cells.center().y);
+        frame(&ctx, &mut app, vec![Event::PointerMoved(at(3))], Modifiers::NONE);
+        frame(&ctx, &mut app, vec![button(at(3), true, Modifiers::NONE)], Modifiers::NONE);
+        assert_eq!((app.s.frame, app.frame_sel.map(|s| s.frames())), (3, Some((3, 3))), "on the press, not the release");
+        for f in [4, 5, 6] {
+            frame(&ctx, &mut app, vec![Event::PointerMoved(at(f))], Modifiers::NONE);
+        }
+        frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+        assert_eq!((app.s.frame, app.frame_sel.map(|s| s.frames())), (6, Some((3, 6))), "the playhead follows the drag");
+        frame(&ctx, &mut app, vec![button(at(6), false, Modifiers::NONE)], Modifiers::NONE);
+        settle(&ctx, &mut app);
+        assert_eq!((app.s.frame, app.frame_sel.map(|s| s.frames())), (6, Some((3, 6))), "and stays when let go");
+    }
+
+    /// #567: a click on an empty cell, past the last frame a layer has, selects that cell and
+    /// shows it selected, as a click on a frame does.
+    #[test]
+    fn a_click_on_an_empty_cell_selects_it() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Timeline);
+        let layer = app.s.layer;
+        app.run("timeline.insert_frame", json!({"layer": layer.0, "frame": 0, "count": 7}));
+        app.s.set_frame(0);
+        settle(&ctx, &mut app);
+        let Some((cells, x0, cell_w, scroll)) = ctx.data(|d| d.get_temp::<(egui::Rect, f32, f32, f32)>(egui::Id::unique("tl_geometry"))) else { panic!("the timeline drew") };
+        let at = |f: u32| pos2(x0 + (f as f32 - scroll) * cell_w + cell_w * 0.5, cells.center().y);
+        let past = app.s.frame_count() + 4;
+        click(&ctx, &mut app, at(past), Modifiers::NONE);
+        assert_eq!(app.frame_sel.map(|s| s.frames()), Some((past, past)), "the empty cell is selected");
+        assert_eq!(app.s.frame, past, "and the playhead is on it");
+    }
+
+    /// #529: the header's View Only the Active Layer toggle leaves the active layer's row alone
+    /// on the timeline; clicked again, every row is back.
+    #[test]
+    fn the_timeline_can_show_only_the_active_layer() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Timeline);
+        let first = app.s.layer;
+        app.run("layer.rename", json!({"layer": first.0, "name": "Ground"}));
+        app.run("layer.new", json!({"name": "Hero"}));
+        app.run("layer.new", json!({"name": "Sky"}));
+        app.run("layer.select", json!({"layer": first.0}));
+        let tree = |ctx: &egui::Context, app: &mut App, events: Vec<Event>| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), events, ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("the accessibility tree")
+        };
+        let rows = |t: &egui::accesskit::TreeUpdate| ["Ground", "Hero", "Sky"].into_iter().filter(|n| t.nodes.iter().any(|(_, x)| x.label().is_some_and(|l| l.starts_with(n)))).collect::<Vec<_>>();
+        tree(&ctx, &mut app, Vec::new());
+        let t = tree(&ctx, &mut app, Vec::new());
+        assert_eq!(rows(&t), ["Ground", "Hero", "Sky"]);
+        let toggle = t.nodes.iter().map(|(_, n)| n).find(|n| n.label() == Some("View only the active layer")).and_then(|n| n.bounds()).expect("the toggle");
+        let at = Pos2::new(((toggle.x0 + toggle.x1) * 0.5) as f32, ((toggle.y0 + toggle.y1) * 0.5) as f32);
+        click(&ctx, &mut app, at, Modifiers::NONE);
+        let t = tree(&ctx, &mut app, Vec::new());
+        assert!(app.tl_only_active);
+        assert_eq!(rows(&t), ["Ground"], "only the active layer's row");
+        click(&ctx, &mut app, at, Modifiers::NONE);
+        let t = tree(&ctx, &mut app, Vec::new());
+        assert_eq!(rows(&t), ["Ground", "Hero", "Sky"], "every row back");
+    }
+
+    /// #653: with View Only the Active Layer on, an active folder keeps the layers inside it
+    /// (nested folders included, still respecting closed folders) while hiding unrelated layers.
+    #[test]
+    fn view_only_active_layer_keeps_an_active_folders_contents() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Timeline);
+        let outside = app.s.layer;
+        app.run("layer.rename", json!({"layer": outside.0, "name": "Outside"}));
+        let folder = LayerId(app.run("layer.new_folder", json!({"name": "Props", "wrap": false})).expect("folder")["layer"].as_u64().expect("id"));
+        let a = LayerId(app.run("layer.new", json!({"name": "Child A"})).expect("a")["layer"].as_u64().expect("id"));
+        let b = LayerId(app.run("layer.new", json!({"name": "Child B"})).expect("b")["layer"].as_u64().expect("id"));
+        let sub = LayerId(app.run("layer.new_folder", json!({"name": "Nested", "wrap": false})).expect("sub")["layer"].as_u64().expect("id"));
+        let deep = LayerId(app.run("layer.new", json!({"name": "Deep"})).expect("deep")["layer"].as_u64().expect("id"));
+        app.run("layer.move", json!({"layer": a.0, "into": folder.0}));
+        app.run("layer.move", json!({"layer": b.0, "into": folder.0}));
+        app.run("layer.move", json!({"layer": sub.0, "into": folder.0}));
+        app.run("layer.move", json!({"layer": deep.0, "into": sub.0}));
+        app.run("layer.select", json!({"layer": folder.0}));
+        app.tl_only_active = true;
+        let tree = |ctx: &egui::Context, app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("the accessibility tree")
+        };
+        let rows = |t: &egui::accesskit::TreeUpdate| {
+            ["Props", "Child A", "Child B", "Nested", "Deep", "Outside"]
+                .into_iter()
+                .filter(|n| t.nodes.iter().any(|(_, x)| x.label().is_some_and(|l| l.starts_with(&format!("{n} · ")))))
+                .collect::<Vec<_>>()
+        };
+        tree(&ctx, &mut app);
+        let t = tree(&ctx, &mut app);
+        assert_eq!(rows(&t), ["Props", "Child A", "Child B", "Nested", "Deep"], "active folder keeps its contents and hides unrelated layers");
+        app.tl_collapsed.insert(sub);
+        let t = tree(&ctx, &mut app);
+        assert_eq!(rows(&t), ["Props", "Child A", "Child B", "Nested"], "a closed nested folder hides its own children");
+        app.tl_collapsed.insert(folder);
+        let t = tree(&ctx, &mut app);
+        assert_eq!(rows(&t), ["Props"], "closing the active folder hides its contents");
+        app.run("layer.select", json!({"layer": outside.0}));
+        let t = tree(&ctx, &mut app);
+        assert_eq!(rows(&t), ["Outside"], "a non-folder active layer shows only its own row");
+    }
+
+    /// #653: with View Only the Active Layer on and a folder active, dragging an unselected child
+    /// onto a sibling keeps the folder's rows available to drop on so the order changes, and
+    /// pressing Esc still cancels without moving anything.
+    #[test]
+    fn view_only_active_layer_keeps_a_folders_rows_while_dragging_a_child() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Timeline);
+        let outside = app.s.layer;
+        app.run("layer.rename", json!({"layer": outside.0, "name": "Outside"}));
+        let folder = LayerId(app.run("layer.new_folder", json!({"name": "Props", "wrap": false})).expect("folder")["layer"].as_u64().expect("id"));
+        let a = LayerId(app.run("layer.new", json!({"name": "Child A"})).expect("a")["layer"].as_u64().expect("id"));
+        let b = LayerId(app.run("layer.new", json!({"name": "Child B"})).expect("b")["layer"].as_u64().expect("id"));
+        app.run("layer.move", json!({"layer": a.0, "into": folder.0}));
+        app.run("layer.move", json!({"layer": b.0, "into": folder.0}));
+        app.run("layer.select", json!({"layer": folder.0}));
+        app.tl_only_active = true;
+        settle(&ctx, &mut app);
+
+        let pos_of = |app: &App, id: LayerId| app.s.timeline().layers.iter().position(|l| l.id == id).expect("layer exists");
+        let (top, bottom) = if pos_of(&app, a) < pos_of(&app, b) { (a, b) } else { (b, a) };
+        let shown_ids = |app: &App| app.drop.timeline.as_ref().expect("the timeline drew").rows.iter().map(|(_, id)| *id).collect::<Vec<_>>();
+        let on_name = |app: &App, id: LayerId, t: f32| {
+            let rect = app.drop.timeline.as_ref().expect("the timeline drew").rows.iter().find(|(_, l)| *l == id).map(|(r, _)| *r).expect("row shows");
+            pos2(rect.left() + 70.0, rect.top() + rect.height() * t)
+        };
+
+        // Cancelling a drag with Esc keeps the folder's rows while dragging and leaves the order alone.
+        let before: Vec<LayerId> = app.s.timeline().layers.iter().map(|l| l.id).collect();
+        let (from, to) = (on_name(&app, top, 0.5), on_name(&app, bottom, 0.8));
+        frame(&ctx, &mut app, vec![Event::PointerMoved(from)], Modifiers::NONE);
+        frame(&ctx, &mut app, vec![button(from, true, Modifiers::NONE)], Modifiers::NONE);
+        for i in 1..=10 {
+            frame(&ctx, &mut app, vec![Event::PointerMoved(from + (to - from) * (i as f32 / 10.0))], Modifiers::NONE);
+        }
+        assert!(app.tl_layer_drag.is_some(), "child drag is active");
+        let mid = shown_ids(&app);
+        assert!(mid.contains(&folder) && mid.contains(&top) && mid.contains(&bottom) && !mid.contains(&outside), "folder rows stay available while dragging: {mid:?}");
+        frame(&ctx, &mut app, vec![Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE }], Modifiers::NONE);
+        assert!(app.tl_layer_drag.is_none(), "Esc cancels the drag");
+        frame(&ctx, &mut app, vec![button(to, false, Modifiers::NONE)], Modifiers::NONE);
+        settle(&ctx, &mut app);
+        assert_eq!(app.s.timeline().layers.iter().map(|l| l.id).collect::<Vec<_>>(), before, "cancelled drag leaves order unchanged");
+
+        // Re-select the folder and drag the upper child onto the lower half of its sibling: the order swaps.
+        app.run("layer.select", json!({"layer": folder.0}));
+        settle(&ctx, &mut app);
+        let (from, to) = (on_name(&app, top, 0.5), on_name(&app, bottom, 0.8));
+        drag(&ctx, &mut app, from, to, Modifiers::NONE);
+        assert!(app.tl_layer_drag.is_none(), "drag finished");
+        assert!(pos_of(&app, bottom) < pos_of(&app, top), "dropped child moved below its sibling");
+        assert_eq!(app.s.timeline().layer(top).and_then(|l| l.parent), Some(folder), "moved child stays inside the folder");
+        assert_eq!(app.s.timeline().layer(bottom).and_then(|l| l.parent), Some(folder), "sibling stays inside the folder");
+        assert_eq!(shown_ids(&app), vec![top], "after the drag ends, the filter follows the now-active child");
+    }
+
+    /// #653: at any reachable layers-column width (down to the narrowest), the View Only the
+    /// Active Layer toggle never overlaps the parenting toggle or the all-layers controls.
+    #[test]
+    fn view_only_active_layer_toggle_clears_other_header_controls_when_narrow() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Timeline);
+        let tree = |ctx: &egui::Context, app: &mut App| {
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), ..Default::default() };
+            let mut out = ctx.run_ui(input, |ui| app.frame(ui));
+            out.textures_delta.clear();
+            out.platform_output.accesskit_update.expect("the accessibility tree")
+        };
+        let bounds = |t: &egui::accesskit::TreeUpdate, names: &[&str]| {
+            let b = t.nodes.iter().map(|(_, n)| n).find(|n| n.label().is_some_and(|l| names.contains(&l))).and_then(|n| n.bounds()).unwrap_or_else(|| panic!("no control in {names:?}"));
+            Rect::from_min_max(pos2(b.x0 as f32, b.y0 as f32), pos2(b.x1 as f32, b.y1 as f32))
+        };
+        for width in [*crate::prefs::LAYER_W_RANGE.start(), 180.0, 200.0, crate::prefs::LAYER_W_DEFAULT] {
+            app.prefs.timeline_layer_w = width;
+            tree(&ctx, &mut app);
+            let t = tree(&ctx, &mut app);
+            let only = bounds(&t, &["View only the active layer"]);
+            let parent = bounds(&t, &["Parenting view"]);
+            let eye = bounds(&t, &["Hide all layers", "Show all layers"]);
+            let lock = bounds(&t, &["Lock all layers", "Unlock all layers"]);
+            let outline = bounds(&t, &["Show all layers as outlines", "Show all layers as artwork"]);
+            for (name, other) in [("Parenting view", parent), ("Hide/Show all layers", eye), ("Lock/Unlock all layers", lock), ("Outline all layers", outline)] {
+                assert!(!only.intersects(other), "View only the active layer ({only:?}) intersects {name} ({other:?}) at width {width}");
+            }
+            assert!(!parent.intersects(eye), "Parenting view ({parent:?}) intersects Hide/Show all layers ({eye:?}) at width {width}");
+        }
+    }
+
+    #[test]
+    fn timeline_context_menus_close_on_window_focus_loss() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some(std::path::PathBuf::from("unused.png")));
+        app.show_panel(crate::dock::Panel::Timeline);
+        settle(&ctx, &mut app);
+        let (cells, x0, cell_w, scroll) = ctx.data(|d| d.get_temp::<(Rect, f32, f32, f32)>(egui::Id::unique("tl_geometry"))).expect("the timeline drew");
+        let x = x0 + (0.5 - scroll) * cell_w;
+
+        let focus = |app: &mut App, focused| {
+            let mut input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))),
+                focused,
+                events: vec![Event::WindowFocused(focused)],
+                ..Default::default()
+            };
+            eframe::App::raw_input_hook(app, &ctx, &mut input);
+            ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+        };
+
+        for (menu, y) in [("frame cell", cells.center().y), ("ruler", cells.top() - RULER_H / 2.0)] {
+            let at = pos2(x, y);
+            let secondary = |pressed| Event::PointerButton { pos: at, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+            frame(&ctx, &mut app, vec![Event::PointerMoved(at)], Modifiers::NONE);
+            frame(&ctx, &mut app, vec![secondary(true)], Modifiers::NONE);
+            frame(&ctx, &mut app, vec![secondary(false)], Modifiers::NONE);
+            settle(&ctx, &mut app);
+            assert!(egui::Popup::is_any_open(&ctx), "{menu} menu opened");
+
+            let before = (app.s.frame, app.s.history_len());
+            focus(&mut app, false);
+            assert!(!egui::Popup::is_any_open(&ctx), "{menu} menu closed on focus loss");
+            focus(&mut app, true);
+            assert!(!egui::Popup::is_any_open(&ctx), "{menu} menu stayed closed on refocus");
+            assert_eq!((app.s.frame, app.s.history_len()), before);
+        }
+    }
+
     #[test]
     fn the_ruler_playhead_stops_at_the_last_frame_with_material() {
         assert_eq!(playhead_target(26, 8), 7);
@@ -2466,7 +3008,7 @@ mod tests {
         settle(&ctx, &mut app);
         assert_eq!(app.s.frame_count(), 8);
         // Where the active row's frames are drawn, as the timeline drew them.
-        let row = ctx.data(|d| d.get_temp::<(egui::Rect, f32, f32, f32)>(egui::Id::new("tl_geometry")));
+        let row = ctx.data(|d| d.get_temp::<(egui::Rect, f32, f32, f32)>(egui::Id::unique("tl_geometry")));
         let Some((cells, x0, cell_w, scroll)) = row else { panic!("the timeline drew") };
         // The ruler sits directly above the cells; the frame's column is its centre.
         let y = cells.top() - RULER_H / 2.0;
