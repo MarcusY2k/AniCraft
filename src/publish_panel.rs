@@ -353,7 +353,7 @@ fn output_row(app: &mut App, ui: &mut egui::Ui, f: PublishFormat) {
         app.publish.output_edit = Some((f, value.clone()));
     }
     // Kept when you leave the field (or press Enter) and it is a name Publish can use.
-    if resp.lost_focus() {
+    if crate::interface::edit_ended(&resp) {
         if checked.is_ok() && value.trim() != saved {
             app.run("publish.settings_set", json!({"format": f.key(), "output": value.trim()}));
         }

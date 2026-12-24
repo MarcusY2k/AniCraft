@@ -5413,6 +5413,7 @@ impl App {
         }
         self.view.sync_display_scale(ctx.pixels_per_point());
         self.press_scripted_key(&ctx);
+        self.menu_keys.release_title(&ctx);
         let cancel_tools = self.modal_open() || self.s.array_preview_active() || self.dock_view.drag.is_some() || !self.panel_visible(crate::dock::Panel::Tools);
         self.tool_flyout.prepare(&ctx, cancel_tools);
         if !self.tool_flyout.dismissed_here(&ctx) {
@@ -5541,7 +5542,7 @@ impl App {
         // Close a coalesced edit (property drags) once nothing is being dragged or typed.
         // Array, plug-ins and Convert Audio to Keyframes keep their preview open until an
         // explicit exit.
-        if self.s.in_gesture() && !self.s.array_preview_active() && self.plugin_dialog.is_none() && self.audio_keys.is_none() && self.drag == Drag::None && !ctx.egui_is_using_pointer() && ctx.memory(|m| m.focused().is_none()) {
+        if self.s.in_gesture() && !self.s.array_preview_active() && self.plugin_dialog.is_none() && self.audio_keys.is_none() && self.drag == Drag::None && !ctx.egui_is_using_pointer() && (ctx.memory(|m| m.focused().is_none()) || crate::interface::number_committed(&ctx)) {
             self.s.end_gesture();
         }
 

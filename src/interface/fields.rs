@@ -70,6 +70,24 @@ impl<'a, N: Numeric> Number<'a, N> {
     }
 }
 
+/// Craft's inner text part holds egui focus. Release only that part, so a
+/// subsequent Undo reaches the editor even when a form has several fields.
+fn finish_edit(response: &Response) {
+    if craft::ui::runtime::focus::is_focused(&response.ctx, response.id) {
+        response.ctx.memory_mut(|m| {
+            if let Some(id) = m.focused() {
+                m.surrender_focus(id);
+            }
+        });
+    }
+}
+
+/// A discrete step, such as an accessibility action, is a complete edit
+/// even when the control stays focused for the next step.
+pub fn number_committed(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique("anicraft_number_commit"))) == Some(ctx.cumulative_pass_nr())
+}
+
 impl<N: Numeric> Widget for Number<'_, N> {
     fn ui(self, ui: &mut Ui) -> Response {
         // Array preview history observes egui's drag id and text focus on each
@@ -114,9 +132,11 @@ impl<N: Numeric> Widget for Number<'_, N> {
         let mut field = NumberField::named(self.name, Bind::bound(&mut shown))
             .id(id)
             .fit(NumberFit::Value)
-            .step(if N::INTEGRAL { 1. } else { self.speed })
+            .step(self.speed.max(10_f64.powf(-(digits as f64))))
             .scrub_step(self.speed)
             .max_decimals(digits)
+            .submits()
+            .cancel_rejected_submit()
             .select_on_focus();
         if let Some(range) = self.range {
             field = field.range(range);
@@ -132,6 +152,13 @@ impl<N: Numeric> Widget for Number<'_, N> {
         }
         let edit = field.show_at(ui, rect).edit;
         let mut r = edit.response;
+        if (edit.submitted && !edit.unparsed) || edit.rejected {
+            finish_edit(&r);
+        }
+        if edit.events.committed().is_some() {
+            let pass = ui.ctx().cumulative_pass_nr();
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("anicraft_number_commit"), pass));
+        }
         if shown != old && shown.is_finite() {
             *self.value = N::from_f64(if N::INTEGRAL { shown.round() } else { shown });
             if self.value.to_f64() != old {
@@ -152,7 +179,7 @@ pub struct Input<'a> {
 impl<'a> Input<'a> {
     pub fn new(value: &'a mut String) -> Self {
         Self {
-            field: TextField::new("", Bind::bound(value)).look(craft::ui::text::FieldLook::Quiet).limit(None).keeps_on_escape(),
+            field: TextField::new("", Bind::bound(value)).look(craft::ui::text::FieldLook::Quiet).limit(None).keeps_on_escape().submits(),
             width: f32::INFINITY,
         }
     }
@@ -187,13 +214,27 @@ impl Widget for Input<'_> {
         let width = self.width.min(ui.available_width()).max(ui.spacing().interact_size.x);
         let (id, rect) = ui.allocate_space(egui::vec2(width, ui.spacing().interact_size.y));
         let edit = self.field.id(id).show_at(ui, rect);
-        let response = edit.response;
+        let mut response = edit.response;
+        if edit.events.landed().is_some() {
+            response.mark_changed();
+        }
+        if edit.submitted || edit.text_lost_focus {
+            let pass = ui.ctx().cumulative_pass_nr();
+            ui.data_mut(|d| d.insert_temp(response.id.with("edit_ended"), pass));
+        }
         if edit.submitted {
+            finish_edit(&response);
             let pass = ui.ctx().cumulative_pass_nr();
             ui.data_mut(|d| d.insert_temp(response.id.with("submitted"), pass));
         }
         response
     }
+}
+
+/// A single-line draft becomes final on submission or when its text part loses focus.
+pub fn edit_ended(response: &Response) -> bool {
+    let ctx = &response.ctx;
+    ctx.data(|d| d.get_temp::<u64>(response.id.with("edit_ended"))) == Some(ctx.cumulative_pass_nr())
 }
 
 /// The editor also contains native single-line fields with custom selections.

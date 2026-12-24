@@ -52,7 +52,8 @@ impl EditorUi for Ui {
         let label = text.into().text().to_owned();
         let check = Checkbox::new(Bind::bound(on));
         let mut response = if label.is_empty() {
-            check.show(self)
+            let (id, rect) = self.allocate_space(Vec2::splat(self.spacing().interact_size.y));
+            check.id(id).show_at(self, rect)
         } else if !egui::containers::menu::is_in_menu(self) {
             check.label(label.clone()).show(self)
         } else {
@@ -189,7 +190,7 @@ impl Widget for Action {
         }
         let (id, rect) = ui.allocate_space(size.max(self.minimum));
         if menu {
-            let mut row = MenuItem::new(label).id(id).no_icon(true);
+            let mut row = MenuItem::new(craft::keymap::mnemonic::literal(&label)).id(id).no_icon(true);
             if let Some(selected) = self.selected {
                 row = row.entry_checked(selected);
             }
@@ -236,7 +237,7 @@ impl Widget for Action {
 /// well as choices. Keep the popup in the same stack as AniCraft's menus so
 /// that opening one dismisses the other and focus loss closes both.
 pub struct Picker {
-    salt: egui::IdSalt,
+    widget_key: egui::IdSalt,
     value: WidgetText,
     width: Option<f32>,
     height: Option<f32>,
@@ -244,8 +245,8 @@ pub struct Picker {
 }
 
 impl Picker {
-    pub fn new(salt: impl egui::AsIdSalt) -> Self {
-        Self { salt: egui::IdSalt::new(salt), value: WidgetText::default(), width: None, height: None, truncate: false }
+    pub fn new(widget_key: impl egui::AsIdSalt) -> Self {
+        Self { widget_key: egui::IdSalt::new(widget_key), value: WidgetText::default(), width: None, height: None, truncate: false }
     }
     pub fn selected_text(mut self, value: impl Into<WidgetText>) -> Self {
         self.value = value.into();
@@ -264,7 +265,7 @@ impl Picker {
         self
     }
     pub fn show_ui<R>(self, ui: &mut Ui, contents: impl FnOnce(&mut Ui) -> R) -> egui::InnerResponse<Option<R>> {
-        let id = ui.make_persistent_id(self.salt);
+        let id = ui.make_persistent_id(self.widget_key);
         let list = id.with("popup");
         let value = self.value.text().to_owned();
         let mut width = self.width.unwrap_or(ui.spacing().combo_width);
@@ -284,12 +285,23 @@ impl Picker {
             .show_at(ui, rect)
             .response;
         let height = self.height.unwrap_or(ui.spacing().combo_height);
-        let inner = egui::Popup::from_toggle_button_response(&response)
+        let inner = egui::Popup::menu(&response)
             .id(list)
             .width(rect.width())
-            .layout(egui::Layout::top_down_justified(egui::Align::Min))
-            .show(|ui| egui::ScrollArea::vertical().max_height(height).show(ui, contents).inner)
+            .max_height_from_constrain(true)
+            .style(egui::style::StyleModifier::default())
+            .show(|ui| {
+                ui.set_min_width(ui.available_width());
+                egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                    ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
+                    contents(ui)
+                }).inner
+            })
             .map(|outer| outer.inner);
+        if inner.is_some() {
+            ui.data_mut(|d| d.insert_temp(egui::Id::unique("anicraft_picker"), list));
+            ui.ctx().accesskit_node_builder(list, |node| node.set_role(egui::accesskit::Role::ListBox));
+        }
         ui.ctx().accesskit_node_builder(id, |node| {
             node.set_role(egui::accesskit::Role::ComboBox);
             node.set_value(value);

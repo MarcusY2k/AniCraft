@@ -551,47 +551,147 @@ mod tests {
         i
     }
 
-    #[test]
-    fn clicking_the_frame_rate_allows_a_typed_value() {
-        use egui::{Event, Key, Modifiers, PointerButton};
-        let (tree, mut app, ctx) = tree(|_, _| {});
-        let field = tree.nodes.iter().find(|(_, n)| n.label() == Some("Frame rate")).expect("frame rate");
+    fn click_named(tree: &TreeUpdate, app: &mut App, ctx: &egui::Context, name: &str) {
+        use egui::{Event, Modifiers, PointerButton};
+        let field = tree.nodes.iter().find(|(_, n)| n.label() == Some(name)).expect("field");
         let b = field.1.bounds().expect("field bounds");
         let pos = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
         for pressed in [true, false] {
             let mut i = input(1.0);
             i.events.push(Event::PointerMoved(pos));
             i.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-            frame(&ctx, &mut app, i);
+            frame(ctx, app, i);
         }
+        frame(ctx, app, input(1.0));
+    }
+
+    #[test]
+    fn an_open_picker_owns_arrow_and_enter_even_when_the_editor_can_play() {
+        use egui::{Key, Modifiers};
+        let (tree, mut app, ctx) = tree(|app, _| app.open_panel(Some("start")));
+        click_named(&tree, &mut app, &ctx, "Frame rate");
+        assert!(egui::Popup::is_any_open(&ctx));
+        key(&ctx, &mut app, Key::ArrowDown, Modifiers::NONE);
+        key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+        assert_eq!(app.start.as_ref().expect("start screen").fps, crate::start::RATES[0]);
+        assert!(!app.playing);
+    }
+
+    #[test]
+    fn a_picker_can_move_between_items_before_enter() {
+        use egui::{Event, Key, Modifiers};
+        let (tree, mut app, ctx) = tree(|app, _| app.open_panel(Some("start")));
+        click_named(&tree, &mut app, &ctx, "Frame rate");
+        for _ in 0..3 {
+            frame(&ctx, &mut app, press(Key::ArrowDown, Modifiers::NONE));
+            let mut release = input(1.0);
+            release.events.push(Event::Key { key: Key::ArrowDown, physical_key: None, modifiers: Modifiers::NONE, pressed: false, repeat: false });
+            frame(&ctx, &mut app, release);
+        }
+        key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+        assert_eq!(app.start.as_ref().expect("start screen").fps, crate::start::RATES[2]);
+        assert!(!app.playing);
+    }
+
+    #[test]
+    fn document_class_commits_on_enter_and_on_clicking_away() {
+        use egui::{Event, Key, Modifiers};
+        for enter in [true, false] {
+            let (tree, mut app, ctx) = tree(|app, _| app.open_panel(Some("script")));
+            let original = app.s.doc.document_class.clone();
+            click_named(&tree, &mut app, &ctx, "Document class");
+            let mut replace = press(Key::A, Modifiers::COMMAND);
+            replace.events.push(Event::Text("Wing".into()));
+            frame(&ctx, &mut app, replace);
+            assert_eq!(app.s.doc.document_class, original);
+            if enter {
+                key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+            } else {
+                click_named(&tree, &mut app, &ctx, "Frame rate");
+            }
+            assert_eq!(app.s.doc.document_class, "Wing");
+        }
+    }
+
+    #[test]
+    fn one_accessible_frame_rate_step_is_one_undoable_edit() {
+        use egui::accesskit::{Action, ActionRequest, TreeId};
+        let (tree, mut app, ctx) = tree(|_, _| {});
+        let original = app.s.doc.stage.fps;
+        let history = app.s.history_len();
+        let (id, _) = tree.nodes.iter().find(|(_, n)| n.label() == Some("Frame rate")).expect("field");
+        let mut increment = input(1.0);
+        increment.events.push(egui::Event::AccessKitActionRequest(ActionRequest { action: Action::Increment, target_tree: TreeId::ROOT, target_node: *id, data: None }));
+        frame(&ctx, &mut app, increment);
         frame(&ctx, &mut app, input(1.0));
+        assert!(app.s.doc.stage.fps > original);
+        assert_eq!(app.s.history_len(), history + 1);
+    }
+
+    #[test]
+    fn clicking_the_frame_rate_allows_a_typed_value() {
+        use egui::{Event, Key, Modifiers};
+        let (tree, mut app, ctx) = tree(|_, _| {});
+        let original = app.s.doc.stage.fps;
+        click_named(&tree, &mut app, &ctx, "Frame rate");
         let mut i = press(Key::A, Modifiers::COMMAND);
         i.events.push(Event::Text("31".into()));
         frame(&ctx, &mut app, i);
         key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
         assert_eq!(app.s.doc.stage.fps, 31.0);
         assert!(!app.playing);
+        key(&ctx, &mut app, Key::Z, Modifiers::COMMAND);
+        assert_eq!(app.s.doc.stage.fps, original, "Undo after Enter belongs to the document");
+        key(&ctx, &mut app, Key::Y, Modifiers::COMMAND);
+        assert_eq!(app.s.doc.stage.fps, 31.0);
     }
 
     #[test]
     fn typing_in_library_search_filters_immediately_without_switching_tools() {
-        use egui::{Event, Key, Modifiers, PointerButton};
+        use egui::{Event, Key, Modifiers};
         let (tree, mut app, ctx) = tree(|_, _| {});
-        let field = tree.nodes.iter().find(|(_, n)| n.label() == Some("Search the Library")).expect("library search");
-        let b = field.1.bounds().expect("field bounds");
-        let pos = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
-        for pressed in [true, false] {
-            let mut i = input(1.0);
-            i.events.push(Event::PointerMoved(pos));
-            i.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
-            frame(&ctx, &mut app, i);
-        }
+        click_named(&tree, &mut app, &ctx, "Search the Library");
         let before = app.tool;
         let mut i = press(Key::R, Modifiers::NONE);
         i.events.push(Event::Text("r".into()));
         frame(&ctx, &mut app, i);
         assert_eq!(app.library.filter, "r");
         assert_eq!(app.tool, before, "the focused search owns the tool shortcut");
+    }
+
+    #[test]
+    fn leaving_rich_text_keeps_the_tool_and_block_font_pickers_independent() {
+        let (_, mut app, ctx) = tree(|app, _| app.open_panel(Some("richtext")));
+        assert!(app.text_edit.is_some());
+        let tree = key(&ctx, &mut app, egui::Key::Escape, egui::Modifiers::NONE).expect("properties after leaving text editing");
+        assert!(app.text_edit.is_none());
+        assert_eq!(app.tool, Tool::Text);
+        let pickers: Vec<_> = tree.nodes.iter().filter(|(_, n)| n.role() == Role::ComboBox && n.label() == Some("Font")).collect();
+        assert_eq!(pickers.len(), 2, "the Text tool and selected text block each expose a font picker");
+        assert_ne!(pickers[0].0, pickers[1].0);
+    }
+
+    #[test]
+    fn escape_still_cancels_the_dialog_after_tabbing() {
+        for state in ["savetemplate", "videoimport", "confirm", "audiokeys"] {
+            let (_, mut app, ctx) = tree(|app, _| app.open_panel(Some(state)));
+            assert!(app.modal_open(), "{state}");
+            let history = app.s.history_len();
+            key(&ctx, &mut app, egui::Key::Tab, egui::Modifiers::NONE);
+            key(&ctx, &mut app, egui::Key::Escape, egui::Modifiers::NONE);
+            assert!(!app.modal_open(), "{state} stayed open");
+            assert_eq!(app.s.history_len(), history);
+        }
+    }
+
+    #[test]
+    fn tab_visits_the_confirmation_controls_before_the_destructive_action() {
+        let (_, mut app, ctx) = tree(|app, _| app.open_panel(Some("confirm")));
+        for label in ["Don't ask again this session", "Cancel"] {
+            let update = key(&ctx, &mut app, egui::Key::Tab, egui::Modifiers::NONE).expect("confirmation tree");
+            let focused = update.nodes.iter().find(|(id, _)| *id == update.focus).and_then(|(_, n)| n.label());
+            assert_eq!(focused, Some(label));
+        }
     }
 
     #[test]

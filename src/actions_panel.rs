@@ -149,10 +149,10 @@ pub fn class_field(ui: &mut egui::Ui, field: &str, current: &str, name: &str, hi
         edit = edit.invalid(hint);
     }
     let r = ui.add(edit).named(name).on_hover_text(hint);
-    if r.has_focus() {
+    if r.changed() {
         ui.data_mut(|d| d.insert_temp(id, draft.clone()));
     }
-    if r.lost_focus() {
+    if crate::interface::edit_ended(&r) {
         ui.data_mut(|d| d.remove::<String>(id));
         let v = draft.trim().to_string();
         if v != current {

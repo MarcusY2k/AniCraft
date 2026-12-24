@@ -2253,12 +2253,12 @@ fn filter_rows(app: &mut App, ui: &mut egui::Ui, current: &[anicraft_engine::doc
         let rename = renaming.is_some();
         row_prose(ui, if rename { tr!("Rename") } else { tr!("Preset") }, |ui| {
             let r = ui.add(crate::interface::Input::new(buf).desired_width(120.0).hint_text(tr!("Name")).name(&of.name(tr!("Filter preset name"))));
-            if !r.has_focus() && !r.lost_focus() && buf.is_empty() {
+            if !craft::ui::runtime::focus::is_focused(ui.ctx(), r.id) && !crate::interface::edit_ended(&r) && buf.is_empty() {
                 crate::interface::focus(&r);
             }
-            let (enter, esc) = ui.input(|i| (i.key_pressed(egui::Key::Enter), i.key_pressed(egui::Key::Escape)));
+            let esc = ui.input(|i| i.key_pressed(egui::Key::Escape));
             let ok = !buf.trim().is_empty();
-            if ui.add_enabled(ok, crate::interface::Action::new(if rename { tr!("Rename") } else { tr!("Save") })).clicked() || (enter && r.lost_focus() && ok) {
+            if ui.add_enabled(ok, crate::interface::Action::new(if rename { tr!("Rename") } else { tr!("Save") })).clicked() || (crate::interface::entered(&r) && ok) {
                 done = Some(true);
             } else if ui.action(tr!("Cancel")).clicked() || esc {
                 done = Some(false);
@@ -2721,7 +2721,7 @@ pub fn text_more_rows(ui: &mut egui::Ui, x: &mut TextExtra) -> Option<(&'static 
     row_prose(ui, tr!("Link"), |ui| {
         let mut url = x.url.clone().unwrap_or_default();
         let r = ui.add(crate::interface::Input::new(&mut url).desired_width(170.0).mono().hint_text(if x.url.is_none() { tr!("mixed") } else { tr!("https://…") }).name(tr!("Link"))).on_hover_text(tr!("Where the characters link to in SVG and other exports; empty for no link"));
-        if r.lost_focus() && x.url.as_deref() != Some(url.trim()) {
+        if crate::interface::edit_ended(&r) && x.url.as_deref() != Some(url.trim()) {
             x.url = Some(url.trim().to_string());
             out = Some((tr_noop!("Text link"), json!({"url": url.trim()})));
         }
@@ -3539,7 +3539,8 @@ fn tool_props(app: &mut App, ui: &mut egui::Ui) {
     if app.tool == Tool::Text {
         // What new text gets (the last style used).
         let mut st = app.s.text_style.clone();
-        if text_style_rows(app, ui, &mut st, None, None).is_some() {
+        // The tool and the selected block can both offer the same text controls.
+        if ui.push_id("text_tool", |ui| text_style_rows(app, ui, &mut st, None, None)).inner.is_some() {
             app.s.text_style = st;
         }
         return;
