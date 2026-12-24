@@ -7,6 +7,7 @@
 //! (drag one panel out, or another panel in), Dock and the shown panel's menu. Inside the
 //! editor, dragging the window's title bar shows the drop targets too.
 
+use crate::interface::EditorUi as _;
 use crate::a11y;
 use crate::app::App;
 use crate::dock::{Float, Layout, MIN_FLOAT, Panel};
@@ -77,10 +78,10 @@ fn strip(app: &mut App, ui: &mut egui::Ui, f: &Float, layout: &Layout, anchor: b
             let width = ui.available_size_before_wrap().x - MENU_W - ui.spacing().item_spacing.x;
             ui.scope(|ui| {
                 ui.set_max_width(width);
-                ui.button(tr!("Dock"))
+                ui.action(tr!("Dock"))
             }).inner
         } else {
-            ui.button(tr!("Dock"))
+            ui.action(tr!("Dock"))
         };
         if dock.on_hover_text(tip).clicked() {
             acts.push(match (f.tabs.len(), shown) {
