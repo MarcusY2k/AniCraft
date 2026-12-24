@@ -131,7 +131,7 @@ pub fn slider_parts<N: egui::emath::Numeric>(ui: &mut egui::Ui, value: &mut N, r
     let bar = ui.add(s).named(name);
     let (lo, hi) = (range.start().to_f64(), range.end().to_f64());
     let speed = look.step.unwrap_or(((hi - lo) / 200.0).abs().max(f64::EPSILON));
-    let mut field = egui::DragValue::new(value).range(range).suffix(look.suffix).speed(speed);
+    let mut field = crate::interface::Number::new(value).live().range(range).suffix(look.suffix).speed(speed);
     if let Some(d) = look.max_decimals {
         field = field.max_decimals(d);
     }
@@ -552,6 +552,62 @@ mod tests {
     }
 
     #[test]
+    fn clicking_the_frame_rate_allows_a_typed_value() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let (tree, mut app, ctx) = tree(|_, _| {});
+        let field = tree.nodes.iter().find(|(_, n)| n.label() == Some("Frame rate")).expect("frame rate");
+        let b = field.1.bounds().expect("field bounds");
+        let pos = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        for pressed in [true, false] {
+            let mut i = input(1.0);
+            i.events.push(Event::PointerMoved(pos));
+            i.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            frame(&ctx, &mut app, i);
+        }
+        frame(&ctx, &mut app, input(1.0));
+        let mut i = press(Key::A, Modifiers::COMMAND);
+        i.events.push(Event::Text("31".into()));
+        frame(&ctx, &mut app, i);
+        key(&ctx, &mut app, Key::Enter, Modifiers::NONE);
+        assert_eq!(app.s.doc.stage.fps, 31.0);
+        assert!(!app.playing);
+    }
+
+    #[test]
+    fn typing_in_library_search_filters_immediately_without_switching_tools() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let (tree, mut app, ctx) = tree(|_, _| {});
+        let field = tree.nodes.iter().find(|(_, n)| n.label() == Some("Search the Library")).expect("library search");
+        let b = field.1.bounds().expect("field bounds");
+        let pos = egui::pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32);
+        for pressed in [true, false] {
+            let mut i = input(1.0);
+            i.events.push(Event::PointerMoved(pos));
+            i.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            frame(&ctx, &mut app, i);
+        }
+        let before = app.tool;
+        let mut i = press(Key::R, Modifiers::NONE);
+        i.events.push(Event::Text("r".into()));
+        frame(&ctx, &mut app, i);
+        assert_eq!(app.library.filter, "r");
+        assert_eq!(app.tool, before, "the focused search owns the tool shortcut");
+    }
+
+    #[test]
+    fn typing_a_stage_width_and_pressing_enter_applies_the_dialog_once() {
+        let (_, mut app, ctx) = tree(|app, _| app.invoke("doc.set_stage"));
+        let history = app.s.history_len();
+        let mut i = press(egui::Key::A, egui::Modifiers::COMMAND);
+        i.events.push(egui::Event::Text("513".into()));
+        frame(&ctx, &mut app, i);
+        key(&ctx, &mut app, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(app.doc_settings.is_none(), "Enter accepts Document Settings");
+        assert_eq!(app.s.doc.stage.width, 513);
+        assert_eq!(app.s.history_len(), history + 1);
+    }
+
+    #[test]
     fn a_focused_control_keeps_enter_but_shortcuts_still_work() {
         let (_, mut app, ctx) = tree(|_, _| {});
         // Stage, Timeline, then the Properties header: a control, not a surface.
@@ -784,8 +840,10 @@ mod tests {
         key(&ctx, &mut app, Key::ArrowRight, M::NONE);
         assert_eq!(focused(&ctx), Some(tops[1]));
         key(&ctx, &mut app, Key::ArrowDown, M::NONE);
-        frame(&ctx, &mut app, input(1.0));
+        let edit = frame(&ctx, &mut app, input(1.0)).platform_output.accesskit_update.expect("Edit menu tree");
         assert!(open(&ctx, 1), "Down opens Edit");
+        let select_all = edit.nodes.iter().find(|(_, n)| n.label() == Some("Select All")).expect("Select All");
+        assert!(select_all.1.keyboard_shortcut().is_some(), "the key column reaches assistive technology");
         let items = app.menu_keys.open_items(&ctx);
         assert!(items.len() > 3, "Edit has items: {}", items.len());
         assert_eq!(focused(&ctx), items.first().copied(), "on its first item");
