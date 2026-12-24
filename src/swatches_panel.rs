@@ -391,7 +391,7 @@ fn name_field(app: &mut App, ui: &mut egui::Ui, i: usize, current: &str) {
     ui.horizontal(|ui| {
         ui.caption(tr!("Name"));
         let r = ui.add(crate::interface::Input::new(&mut s).desired_width(crate::theme::fit(ui, 140.0)).char_limit(anicraft_engine::doc::swatch::MAX_SWATCH_NAME).hint_text(tr!("no name")).name(tr!("Swatch name")));
-        if r.lost_focus() {
+        if crate::interface::edit_ended(&r) {
             if s.trim() != current {
                 app.run("swatch.rename", json!({"index": i, "name": s}));
             }
