@@ -64,7 +64,7 @@ Maintained by the `craft-app-team` maintainers in [`storytold`](https://github.c
 
 **AniCraft** (`storytold/anicraft`) is an open-source 2D animation editor written in pure Rust.
 
-- **Keyboard navigation between panels:** Press **Ctrl+F6** (**⌘F6** on macOS) to move between panels and regions; **Ctrl+Shift+F6** (**⇧⌘F6** on macOS) goes back. **F6** alone inserts a keyframe, so it does not move focus. The full list of keys is in [`docs/accessibility.md`](docs/accessibility.md).
+- **Keyboard navigation between panels:** Press **Ctrl+F6** (**⌘F6** on macOS) to move between panels and regions; **Ctrl+Shift+F6** (**⇧⌘F6** on macOS) goes back. **F6** alone inserts a keyframe, so it does not move focus. The full list of keys is in [`docs/guide/reference/shortcuts.md`](docs/guide/reference/shortcuts.md); see also [`docs/accessibility.md`](docs/accessibility.md) for accessibility guidance.
 - **Published application builds:** macOS, Windows, Linux, and FreeBSD (a WebAssembly editor also lives in-tree; release archives currently ship desktop builds)
 - **Command-line and automation interface:** `anicraft-cli` provides headless terminal and automation access for scripted workflows without the graphical interface
 - **Report an accessibility barrier:** [Open an issue in `storytold/anicraft`](https://github.com/storytold/anicraft/issues/new)
