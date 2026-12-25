@@ -314,6 +314,39 @@ fn a_shape_with_many_fill_styles_imports_every_region() {
     assert_eq!(report.skipped.get("fills of a kind AniCraft doesn't know (left out)"), Some(&1));
 }
 
+/// A curve whose ends round equal at 1/100 px, with its control point 1000 px away, is part of its
+/// outline. The end is 1/16 twip past the start, so the two ends round to the same point; the
+/// square's other sides are lines that start where the curve ends. The filter that dropped every
+/// segment with equal ends would lose the curve and keep the lines, so the output would be a square
+/// with no quadratic segment in it.
+#[test]
+fn a_curve_whose_ends_round_equal_keeps_its_control_point_in_the_fill() {
+    let red = r##"<FillStyle index="1"><SolidColor color="#FF0000"/></FillStyle>"##;
+    // Twips: (0,0) to (2000,0) to (2000,2000); the curve to (2000 + 1/16, 2000) with control
+    // (20000, 20000); then back to (0,2000) and (0,0). `#7D0.10` is 2000 + 1/16 in 24.8 hex.
+    let edges = "!0 0|2000 0|2000 2000[20000 20000 #7D0.10 2000|0 2000|0 0";
+    let (doc, report) =
+        import_one_shape(&format!(r#"<DOMShape><fills>{red}</fills><edges><Edge fillStyle1="1" edges="{edges}"/></edges></DOMShape>"#));
+    let shapes: Vec<&anicraft_doc::Shape> = doc.timeline(0).layers[0].keyframes[0]
+        .elements
+        .iter()
+        .filter_map(|e| if let ElementKind::Shape(s) = &e.kind { Some(s) } else { None })
+        .collect();
+    assert_eq!(shapes.len(), 1, "one region for the style");
+    assert_eq!(shapes[0].fill, Some(Paint::Solid(Rgba::hex(0xff0000))));
+    assert!(report.skipped.is_empty(), "a closed outline is not a gap: {:?}", report.skipped);
+    let quads: Vec<(anicraft_geom::Vec2, anicraft_geom::Vec2)> = shapes[0]
+        .path
+        .cmds
+        .iter()
+        .filter_map(|c| if let anicraft_geom::PathCmd::QuadTo(control, to) = c { Some((*control, *to)) } else { None })
+        .collect();
+    assert_eq!(quads.len(), 1, "the curve is in the fill path");
+    let (control, to) = quads[0];
+    assert!((control.x - 1000.0).abs() < 0.01 && (control.y - 1000.0).abs() < 0.01, "{control:?}: far control point kept");
+    assert!((to.x - 100.0).abs() < 0.01 && (to.y - 100.0).abs() < 0.01, "{to:?}: the curve ends where it started");
+}
+
 /// A DOMShape that lists one style index twice. The first definition decides, and the bucket
 /// for that index is emitted once, so its region or stroke and its gaps are counted once.
 #[test]
