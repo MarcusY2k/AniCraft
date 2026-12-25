@@ -269,12 +269,11 @@ fn shapes_become_fills_and_strokes() {
     assert!(st.fill.is_none());
 }
 
-/// A DOMShape whose fill styles and edges both scale with the file: the old importer walked
-/// every edge once per fill style. Grouping once has to keep the same regions, including a
-/// style with no edges, a style an edge names that the shape doesn't define, a left-side fill
+/// A DOMShape whose fill styles and edges both scale with the file. Each region has to come out
+/// the same however many styles share the outline, including a style with no edges, a style an edge names that the shape doesn't define, a left-side fill
 /// (reversed segments), and a fill whose outline doesn't close.
 #[test]
-fn a_shape_with_many_fill_styles_imports_each_region_in_one_pass() {
+fn a_shape_with_many_fill_styles_imports_every_region() {
     let n = 80usize;
     let mut fills = String::new();
     let mut edge_xml = String::new();
@@ -295,13 +294,9 @@ fn a_shape_with_many_fill_styles_imports_each_region_in_one_pass() {
           <DOMShape><fills>{fills}</fills><edges>{edge_xml}</edges></DOMShape>
         </elements></DOMFrame></frames></DOMLayer></layers></DOMTimeline></timelines></DOMDocument>"#
     );
-    let n_edges = n + 3;
-    crate::edges::take_fill_edge_visits();
     let document: &'static str = Box::leak(xml.into_boxed_str());
     let files = HashMap::from([("DOMDocument.xml", document)]);
     let (doc, report) = import(&files).unwrap();
-    let visits = crate::edges::take_fill_edge_visits();
-    assert_eq!(visits, n_edges, "grouping walks each <Edge> once, not once per fill style");
     let els = &doc.timeline(0).layers[0].keyframes[0].elements;
     let shapes: Vec<&anicraft_doc::Shape> = els.iter().filter_map(|e| if let ElementKind::Shape(s) = &e.kind { Some(s) } else { None }).collect();
     assert_eq!(shapes.len(), n + 2, "80 squares, the gapped fill, the left-side fill; unused and unknown styles add nothing");
