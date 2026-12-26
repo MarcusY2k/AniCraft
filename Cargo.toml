@@ -16,6 +16,7 @@ rust-version = "1.95"
 
 [workspace.dependencies]
 craft-video = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5", default-features = false, features = ["screen-video"] }
+craft-ease = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5", default-features = false }
 craft-palette = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5" }
 craft-lottie = { git = "https://github.com/storytold/craft-libs", rev = "ab3f6a7693b1012044e97451f6c4ac07919c92d5" }
 anicraft-geom = { path = "crates/geom" }
