@@ -101,7 +101,8 @@ else. AniCraft reads these settings when it starts, so restart it after you chan
 ##### Windows
 
 1. Open [ffmpeg.org](https://ffmpeg.org/download.html) and follow its Windows link to the gyan.dev
-   builds. Download the **release essentials** build (a `.zip` or `.7z`). It needs Windows 10 or later.
+   builds. Download the **release essentials** build as a `.zip` (Windows 10 can't open `.7z`
+   archives by itself). It needs Windows 10 or later.
 2. Unzip it into a folder you will keep, such as `C:\ffmpeg`. Don't leave it in Downloads, where a
    clean-up can delete it. The archive normally unpacks into a versioned subfolder, so the program
    ends up at a path like `C:\ffmpeg\ffmpeg-<version>-essentials_build\bin\ffmpeg.exe` rather than
