@@ -103,17 +103,34 @@ built without sound playback; use a release build.
 
 **File › Export › Export Video…** hands the frames to ffmpeg, which you install yourself (AniCraft
 doesn't bundle a video encoder). Install ffmpeg so it is on your `PATH`, or set the environment
-variable `ANICRAFT_FFMPEG` to the full path of the `ffmpeg` program. The web version can't run
-ffmpeg at all: export an animated GIF, animated PNG or WebP, a PNG sequence or an HTML page
-instead. See [Exporting and publishing](exporting-and-publish.md).
+variable `ANICRAFT_FFMPEG` to the full path of the `ffmpeg` program. The steps for each system are in
+[Setting up ffmpeg](exporting-and-publish.md#setting-up-ffmpeg). Find the cause that matches your
+message:
+
+* **"could not be started"** (or "command not found"): ffmpeg isn't installed, or AniCraft can't
+  see it. A terminal opened before you installed it keeps the old path, so open a new one. On
+  macOS, an app opened from the Dock or Finder often can't see Homebrew's ffmpeg: set
+  `ANICRAFT_FFMPEG` to its full path, as the tutorial shows.
+* **An unknown encoder, such as `Unknown encoder 'libx264'`**: this ffmpeg has no H.264 encoder,
+  which MP4 needs. Export a **WebM** file instead, which needs no extra encoder, or install a
+  build that includes libx264.
+* **macOS says the downloaded ffmpeg can't be opened**: it was blocked by Gatekeeper because it
+  came from the internet. Allow it in **System Settings › Privacy & Security** (**Open Anyway**),
+  or install ffmpeg with Homebrew.
+* **The Flatpak says ffmpeg isn't found** even though it is installed: the Flatpak sandbox can't
+  run programs on your computer, so video export doesn't work in it for now. Use the `.deb`,
+  `.rpm`, AppImage or `.tar.gz` build for video.
+* **The web version** can't run ffmpeg at all. Export an animated GIF, animated PNG or WebP, a PNG
+  sequence or an HTML page instead.
 
 ## Importing a video doesn't work
 
 **File › Import › Import Video…** reads video with ffmpeg, which you install yourself (AniCraft
 has no video decoder of its own). If the window says ffmpeg could not be started, install ffmpeg
 so it is on your `PATH`, or set the environment variable `ANICRAFT_FFMPEG` to the full path of
-the `ffmpeg` program, then import again. If it says the file has no video ffmpeg can read, the
-file is damaged or in a format your ffmpeg wasn't built with.
+the `ffmpeg` program, then import again. The steps for each system are in
+[Setting up ffmpeg](exporting-and-publish.md#setting-up-ffmpeg). If it says the file has no video
+ffmpeg can read, the file is damaged or in a format your ffmpeg wasn't built with.
 
 A reference layer that shows only an outline has lost its file: open **Layer Properties** and
 choose **Relink…**. See [Importing video](images-and-sound.md#importing-video).
