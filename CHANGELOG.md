@@ -2,12 +2,22 @@
 
 ## Unreleased
 
+* **A background for the Frame Picker's pictures** (#984; reported by ssyah00). Frames now sit
+  on the document's Stage colour instead of the panel's, so black artwork shows in a dark theme
+  and white artwork in a light one. **Background** in the panel also offers Light, Dark and
+  Checkerboard; the choice is kept from session to session and changes neither the artwork nor
+  exports.
+* **Document Settings from the stage menu** (#1023, reported by viktorbob). Right-click an empty
+  spot of the stage and choose **Document Settings** (also Modify › Document Settings, Ctrl+J).
 * **Create Classic Tween, Create Shape Tween and Remove Tween act on every selected layer** (#985).
   Selecting frames across layers and choosing **Insert › Create Classic Tween**,
   **Insert › Create Shape Tween** or **Insert › Remove Tween** (or from the timeline's menus)
   now creates or removes tweens on every selected layer whose span meets the selection, in one
   undo step. **Remove Tween** stays available whenever at least one selected layer has a tween
   in the selection, leaving layers without tweens unchanged.
+* **Shapes with a gap in their outline fill whole** (#1018). A Flash (.fla) or XFL shape whose
+  outline stops short of a corner, or has several gaps, now fills its whole area; only the gap
+  itself is bridged, instead of the fill cutting straight across the shape.
 
 ## 0.4.0 (2026-12-19)
 
