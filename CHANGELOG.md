@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## 0.4.0 (2026-12-27)
+
 * **A background for the Frame Picker's pictures** (#984; reported by ssyah00). Frames now sit
   on the document's Stage colour instead of the panel's, so black artwork shows in a dark theme
   and white artwork in a light one. **Background** in the panel also offers Light, Dark and
@@ -15,8 +17,6 @@
   now creates or removes tweens on every selected layer whose span meets the selection, in one
   undo step. **Remove Tween** stays available whenever at least one selected layer has a tween
   in the selection, leaving layers without tweens unchanged.
-
-## 0.4.0 (2026-12-19)
 
 * Brush strokes respond to shared tablet pressure on Windows, macOS, X11, Xwayland,
   and native Wayland. On native Wayland, once a pen is first used over the editor, floating panels
