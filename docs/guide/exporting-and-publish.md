@@ -157,6 +157,11 @@ Install the package with `sudo pkg install ffmpeg`. Then check it (see
 
 ##### Check that it works
 
+The commands below run the `ffmpeg` on your path. If you set `ANICRAFT_FFMPEG` instead, they would
+check a different copy (or none): replace `ffmpeg` in both commands with the quoted full path you
+set, such as `"C:\ffmpeg\bin\ffmpeg.exe" -version` on Windows or
+`"/opt/homebrew/bin/ffmpeg" -version` on macOS.
+
 1. Open a **new** terminal window (the old one keeps the path it started with) and run:
 
        ffmpeg -version
