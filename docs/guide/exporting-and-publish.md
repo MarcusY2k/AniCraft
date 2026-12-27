@@ -85,10 +85,13 @@ AniCraft doesn't bundle a video encoder.
 #### Setting up ffmpeg
 
 **Why ffmpeg is separate.** H.264 video, the codec MP4 files usually use, is covered by patent
-pools, so AniCraft doesn't bundle an H.264 encoder. The ffmpeg you install is your own copy, under
-its own licence, and AniCraft starts it to make the file. WebM (VP9 video with Opus sound) needs no
-royalties, so WebM is the default and needs no extra encoder from you. MP4 needs an ffmpeg built
-with the **libx264** encoder; the checks below show whether yours has it.
+pools, so the project chooses not to bundle patent-pool encoders. That is a project policy, not a
+claim that bundling is legally impossible in all circumstances. The ffmpeg you install is your own
+copy, under its own licence, and AniCraft starts it to make the file. WebM (VP9 video with Opus
+sound) is royalty-free, so WebM is the default, but it still uses your ffmpeg: it needs the
+**libvpx-vp9** encoder, plus **libopus** if your animation has sound. MP4 needs **libx264**, plus
+**aac** if your animation has sound. Do not assume a given build includes these encoders; the
+checks below show whether yours has them.
 
 You need an `ffmpeg` program that AniCraft can find. It uses the program named by `ANICRAFT_FFMPEG`
 if that is set, and otherwise the `ffmpeg` on your path. Put ffmpeg on your path, or set
@@ -99,13 +102,16 @@ else. AniCraft reads these settings when it starts, so restart it after you chan
 
 1. Open [ffmpeg.org](https://ffmpeg.org/download.html) and follow its Windows link to the gyan.dev
    builds. Download the **release essentials** build (a `.zip` or `.7z`). It needs Windows 10 or later.
-2. Unzip it into a folder you will keep, such as `C:\ffmpeg`, so that `C:\ffmpeg\bin\ffmpeg.exe`
-   exists. Don't leave it in Downloads, where a clean-up can delete it.
-3. Add the `bin` folder to your path: open the Start menu, search for **Edit the system environment
-   variables**, choose **Environment Variables…**, select **Path** under User variables, choose
-   **Edit**, then **New**, and type `C:\ffmpeg\bin`. Press OK in each window.
-   *Or* skip the path and create a user variable named `ANICRAFT_FFMPEG` whose value is
-   `C:\ffmpeg\bin\ffmpeg.exe`.
+2. Unzip it into a folder you will keep, such as `C:\ffmpeg`. Don't leave it in Downloads, where a
+   clean-up can delete it. The archive normally unpacks into a versioned subfolder, so the program
+   ends up at a path like `C:\ffmpeg\ffmpeg-<version>-essentials_build\bin\ffmpeg.exe` rather than
+   directly under `C:\ffmpeg\bin` — check the actual folder name on your disk and use that.
+3. Add that `bin` folder to your path: open the Start menu, search for **Edit the system
+   environment variables**, choose **Environment Variables…**, select **Path** under User
+   variables, choose **Edit**, then **New**, and type the `bin` folder's full path. Press OK in
+   each window.
+   *Or* skip the path and create a user variable named `ANICRAFT_FFMPEG` whose value is the full
+   path of `ffmpeg.exe` inside that versioned subfolder.
 4. Close AniCraft and open it again. Windows reads the path when a program starts, so a window
    that was already open won't see the change.
 5. Check it (see [Check that it works](#check-that-it-works)).
@@ -144,9 +150,11 @@ Install ffmpeg with your distribution's package manager, so that it is on your p
 
 The `.deb`, `.rpm`, AppImage and `.tar.gz` builds of AniCraft use the ffmpeg on your path.
 
-**The Flatpak can't use it.** The Flatpak runs in a sandbox that can't start a program installed
-on your computer, so video export doesn't work in it for now. Use one of the other packages for
-video, or export a GIF, animated PNG or WebP, or a PNG sequence from the Flatpak.
+**The Flatpak is the exception.** Video export from the Flatpak build is still being verified: it
+runs in a sandbox, which may prevent it from starting an ffmpeg installed on your computer, and no
+ffmpeg binary is included inside the Flatpak itself. Do not rely on MP4 or WebM export from the
+Flatpak yet. Use one of the other packages for video, or export a GIF, animated PNG or WebP, or a
+PNG sequence from the Flatpak.
 
 Then check it (see [Check that it works](#check-that-it-works)).
 
@@ -158,30 +166,38 @@ Install the package with `sudo pkg install ffmpeg`. Then check it (see
 ##### Check that it works
 
 The commands below run the `ffmpeg` on your path. If you set `ANICRAFT_FFMPEG` instead, they would
-check a different copy (or none): replace `ffmpeg` in both commands with the quoted full path you
-set, such as `"C:\ffmpeg\bin\ffmpeg.exe" -version` on Windows or
-`"/opt/homebrew/bin/ffmpeg" -version` on macOS.
+check a different copy (or none), so run the configured executable itself: replace `ffmpeg` in both
+commands with the full path you set. On macOS and Linux that is the quoted path, such as
+`"/opt/homebrew/bin/ffmpeg" -version`. In PowerShell on Windows a quoted path needs the call
+operator in front of it, such as `& "C:\ffmpeg\ffmpeg-<version>-essentials_build\bin\ffmpeg.exe"
+-version`, with your actual folder name.
 
 1. Open a **new** terminal window (the old one keeps the path it started with) and run:
 
        ffmpeg -version
 
-   It prints the version and its build settings. If it says `command not found`, your path
-   doesn't include ffmpeg yet: fix the path for your system, open a new terminal, or set
-   `ANICRAFT_FFMPEG` to the full path.
-2. Check for the H.264 encoder, which MP4 needs. On macOS and Linux:
+   It prints the version and its build settings. That only proves an ffmpeg binary runs; it says
+   nothing about which encoders the build includes, which is the next check. If it says
+   `command not found`, your path doesn't include ffmpeg yet: fix the path for your system, open a
+   new terminal, or set `ANICRAFT_FFMPEG` to the full path.
+2. Check for the encoders each format needs. On macOS and Linux:
 
-       ffmpeg -hide_banner -encoders | grep libx264
+       ffmpeg -hide_banner -encoders | grep -E 'libvpx-vp9|libopus|libx264| aac '
 
-   On Windows, use `ffmpeg -hide_banner -encoders | findstr libx264`. A line with `libx264` means
-   MP4 export can work. No output means this ffmpeg has no libx264: export WebM, or install a
-   build that includes it.
+   On Windows, use `ffmpeg -hide_banner -encoders | findstr "libvpx-vp9 libopus libx264 aac"`.
+   WebM needs `libvpx-vp9`, plus `libopus` if your animation has sound. MP4 needs `libx264`, plus
+   `aac` if your animation has sound. A missing line means this ffmpeg lacks that encoder: use the
+   other format if its encoders are present, or install a build that includes the missing one.
 3. In AniCraft, choose **File › Export › Export Video…**. In the save window, name the file ending
-   in `.webm` (the default, which needs no extra encoder) or `.mp4` (which needs libx264).
+   in `.webm` (the default) or `.mp4`. A check passing in a terminal does not by itself guarantee
+   AniCraft launched from the desktop sees the same path or the same ffmpeg; if export still can't
+   find it, quit and reopen AniCraft, or set `ANICRAFT_FFMPEG` as above.
 
 If an export fails, AniCraft shows what ffmpeg said. A message about an unknown encoder, such as
-`Unknown encoder 'libx264'`, means the ffmpeg has no libx264: export WebM instead. The
-[troubleshooting page](troubleshooting-and-faq.md#video-export-doesnt-work) lists the other causes.
+`Unknown encoder 'libx264'`, means this ffmpeg lacks an encoder the chosen format needs: check the
+list above, use the other format if its encoders are present, or install a build that includes the
+missing one. The [troubleshooting page](troubleshooting-and-faq.md#video-export-doesnt-work) lists
+the other causes.
 
 ### Sprite sheet
 

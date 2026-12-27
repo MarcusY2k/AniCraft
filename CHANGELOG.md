@@ -4,8 +4,8 @@
 
 * **A step-by-step guide to setting up ffmpeg for video** (#1064, in part). The guide's Video
   section now has **Setting up ffmpeg** for Windows, macOS, Linux and FreeBSD: where to get it,
-  how to put it on your path or set `ANICRAFT_FFMPEG`, how to check that MP4's H.264 encoder
-  (libx264) is there, and why WebM is the royalty-free default. The troubleshooting page lists
+  how to put it on your path or set `ANICRAFT_FFMPEG`, how to check for the encoders WebM and
+  MP4 need, and why WebM is the royalty-free default. The troubleshooting page lists
   the causes of a failed video export or import. The message AniCraft shows when ffmpeg can't be
   started now names that section.
 * **A background for the Frame Picker's pictures** (#984; reported by ssyah00). Frames now sit

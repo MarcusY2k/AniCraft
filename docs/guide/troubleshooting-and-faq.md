@@ -111,15 +111,21 @@ message:
   see it. A terminal opened before you installed it keeps the old path, so open a new one. On
   macOS, an app opened from the Dock or Finder often can't see Homebrew's ffmpeg: set
   `ANICRAFT_FFMPEG` to its full path, as the tutorial shows.
-* **An unknown encoder, such as `Unknown encoder 'libx264'`**: this ffmpeg has no H.264 encoder,
-  which MP4 needs. Export a **WebM** file instead, which needs no extra encoder, or install a
-  build that includes libx264.
+* **An unknown encoder, such as `Unknown encoder 'libx264'`**: this ffmpeg lacks an encoder the
+  chosen format needs. WebM needs `libvpx-vp9`, plus `libopus` if your animation has sound; MP4
+  needs `libx264`, plus `aac` if your animation has sound. Check with `ffmpeg -encoders` (or the
+  configured executable's full path, followed by `-encoders`), use the other format if its
+  encoders are present, or install a build that includes the missing one.
 * **macOS says the downloaded ffmpeg can't be opened**: it was blocked by Gatekeeper because it
-  came from the internet. Allow it in **System Settings › Privacy & Security** (**Open Anyway**),
-  or install ffmpeg with Homebrew.
-* **The Flatpak says ffmpeg isn't found** even though it is installed: the Flatpak sandbox can't
-  run programs on your computer, so video export doesn't work in it for now. Use the `.deb`,
-  `.rpm`, AppImage or `.tar.gz` build for video.
+  came from the internet. Only allow it if you downloaded that exact build from a source you
+  trust: verify where it came from first, then allow it in **System Settings › Privacy &
+  Security** (**Open Anyway**). If you are not sure of its source, don't approve it — install
+  ffmpeg with Homebrew instead, as the tutorial shows.
+* **The Flatpak says ffmpeg isn't found** even though it is installed: video export from the
+  Flatpak build is still being verified. Its sandbox may prevent it from running an ffmpeg
+  installed on your computer, and no ffmpeg binary is included inside the Flatpak itself, so do
+  not rely on MP4 or WebM export from it yet. Use the `.deb`, `.rpm`, AppImage or `.tar.gz` build
+  for video.
 * **The web version** can't run ffmpeg at all. Export an animated GIF, animated PNG or WebP, a PNG
   sequence or an HTML page instead.
 
