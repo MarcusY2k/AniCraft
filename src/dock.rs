@@ -447,16 +447,13 @@ impl Layout {
                 let Some(g) = zone.groups.get_mut(group) else { return };
                 g.tabs.remove(tab);
                 let alone = g.tabs.is_empty();
-                // Stacked: a tab it was with. Alone: the group after its own, so it can
-                // reopen in a group of its own before that one (`None` at the dock's end).
-                let near = if alone {
-                    zone.groups.get(group + 1).and_then(|g| g.tabs.first().copied())
-                } else {
-                    g.tabs.first().copied()
-                };
+                let stacked_near = g.tabs.first().copied();
                 if g.active >= tab && g.active > 0 {
                     g.active -= 1;
                 }
+                // Stacked: a tab it was with. Alone: the group after its own, so it can
+                // reopen in a group of its own before that one (`None` at the dock's end).
+                let near = if alone { zone.groups.get(group + 1).and_then(|g| g.tabs.first().copied()) } else { stacked_near };
                 zone.groups.retain(|g| !g.tabs.is_empty());
                 self.homes.insert(p, Home { side, near, alone, floating: false, beside: None, bar: false });
             }

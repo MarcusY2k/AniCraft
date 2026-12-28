@@ -18,6 +18,10 @@ pub struct FindState {
     pub open: bool,
     /// Put the keyboard in the Find field on the next frame.
     pub focus: bool,
+    /// The Find or Replace with field had the keyboard last frame: Find Next and Find
+    /// Previous work from there, and only there, so stepping never navigates away from
+    /// another field's uncommitted edit (#1094).
+    pub in_field: bool,
     pub kind: Kind,
     /// Search the whole document (off: this scene and the symbols it uses).
     pub document: bool,
@@ -42,6 +46,7 @@ impl Default for FindState {
         FindState {
             open: false,
             focus: false,
+            in_field: false,
             kind: Kind::Text,
             document: false,
             text: String::new(),
@@ -239,6 +244,7 @@ fn location(app: &App, h: &Hit) -> String {
 
 pub fn show(app: &mut App, ctx: &egui::Context) {
     if !app.find.open {
+        app.find.in_field = false;
         return;
     }
     let mut open = app.find.open;
@@ -259,6 +265,7 @@ fn query_rows(app: &mut App, ui: &mut egui::Ui) -> bool {
         });
     };
     let w = (ui.available_width() - label_w - 8.0).max(120.0);
+    app.find.in_field = false;
     match app.find.kind {
         Kind::Text => {
             row(ui, tr!("Find"), &mut |ui| {
@@ -267,10 +274,12 @@ fn query_rows(app: &mut App, ui: &mut egui::Ui) -> bool {
                     r.request_focus();
                     app.find.focus = false;
                 }
+                app.find.in_field |= r.has_focus();
                 enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
             row(ui, tr!("Replace with"), &mut |ui| {
-                ui.add(egui::TextEdit::singleline(&mut app.find.with).desired_width(w).hint_text(if app.find.opts.regex { tr!("$1 puts back a group") } else { tr!("Replacement text") })).set_name(tr!("Replace with"));
+                let r = ui.add(egui::TextEdit::singleline(&mut app.find.with).desired_width(w).hint_text(if app.find.opts.regex { tr!("$1 puts back a group") } else { tr!("Replacement text") })).set_name(tr!("Replace with"));
+                app.find.in_field |= r.has_focus();
             });
         }
         Kind::Font => {

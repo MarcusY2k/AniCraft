@@ -4871,13 +4871,18 @@ impl App {
         // Who has the keyboard (ADR 0022): nothing focused, or the stage or timeline, gets every
         // shortcut. A focused control (button, checkbox, menu) keeps Enter, Space and the arrows
         // for itself (press, move to the next control) but the other shortcuts still work. A
-        // text field keeps every key, except Find Next and Find Previous: stepping through the
-        // results from the Find field itself is the point of those keys (#1094), and they type
-        // nothing into the field. (Not while the palette, an Array preview or the Test Movie
-        // window has the keyboard: those keep their keys as below.)
+        // text field keeps every key, except Find Next and Find Previous from the Find and
+        // Replace fields themselves: stepping through the results from there is the point of
+        // those keys (#1094), and they type nothing into the field. From any other field they
+        // stay blocked, so stepping never navigates away from an uncommitted edit (a stage
+        // text draft, say) and leaves it to commit against the new selection. (Not while the
+        // palette, an Array preview or the Test Movie window has the keyboard either: those
+        // keep their keys as below.)
         let keys = crate::a11y::keyboard(ctx);
         if keys == crate::a11y::Keyboard::Text || self.palette.is_some() {
             if keys == crate::a11y::Keyboard::Text
+                && self.find.open
+                && self.find.in_field
                 && self.palette.is_none()
                 && !self.s.array_preview_active()
                 && !(self.test_movie.is_some() && crate::test_movie::has_keys(ctx))
