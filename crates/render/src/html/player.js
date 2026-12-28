@@ -357,7 +357,11 @@ var AniCraft = (function () {
           if (v) v.groupBegin(faded, dl.groups[faded]);
         }
       }
-      for (const e of L.e) evalElement(M, e, lcx, clip, masks, dl, play, v);
+      // A run of merged raw pieces at one fade fades in one group (eval.rs): it stays open
+      // across those elements and closes at the layer's end or before anything else.
+      const run = { gid: null, fade: null };
+      for (const e of L.e) evalElement(M, e, lcx, clip, masks, dl, play, v, run);
+      endRun(run, dl, v);
       if (faded !== null && v) v.groupEnd(faded, dl.groups[faded]);
       if (v && isMask) {
         v.maskEnd(masks, open === masks);
@@ -366,7 +370,11 @@ var AniCraft = (function () {
     }
     if (v && open !== null) v.clipEnd(open, false);
   }
-  function evalElement(M, e, cx, clip, masks, dl, play, v) {
+  function endRun(run, dl, v) {
+    if (run && run.gid !== null && v) v.groupEnd(run.gid, dl.groups[run.gid]);
+    if (run) { run.gid = null; run.fade = null; }
+  }
+  function evalElement(M, e, cx, clip, masks, dl, play, v, run) {
     let m = e.m || I, fx = e.c || NO_EFFECT, child = null;
     // In the player a symbol instance (and a text field) has its own path, and maybe
     // properties a script set.
@@ -384,14 +392,32 @@ var AniCraft = (function () {
     if (e.tf || e.y === undefined) {
       // Text with filters draws in a group of its own, as a movie clip does (eval.rs, ADR
       // 0099): the group fades at the text's alpha and its items keep the rest of the effect.
-      // (Mask artwork takes neither.)
+      // (Mask artwork takes neither.) A filled, stroked shape below full opacity fades as
+      // one too, as in eval.rs, so its stroke doesn't show the fill through it; consecutive
+      // merged raw pieces (`mg`) at the same fade share that group.
       const filters = masks === null && Array.isArray(e.fx) && e.fx.length ? e.fx : null;
+      const shapeFade = fx[7] === 0 ? Math.min(Math.max(fx[3], 0), 1) : 1;
+      const fadedShape = !e.tf && !filters && masks === null && shapeFade < 1 - 1e-4 && ((e.f !== undefined && e.s) || e.mg);
       let color = concat(cx.c, fx), group = cx.group;
       if (filters) {
+        endRun(run, dl, v);
         group = dl.groups.length;
         dl.groups.push({ parent: cx.group, alpha: fx[7] === 0 ? Math.min(Math.max(fx[3], 0), 1) : 1, blend: "normal", clip: clip, filters: filters, margin: e.fm || 0 });
         color = concat(cx.c, fx[7] === 0 ? [fx[0], fx[1], fx[2], 1, fx[4], fx[5], fx[6], 0] : fx);
         if (v) v.groupBegin(group, dl.groups[group]);
+      } else if (fadedShape) {
+        if (e.mg && run && run.gid !== null && run.fade === shapeFade) {
+          group = run.gid;
+        } else {
+          endRun(run, dl, v);
+          group = dl.groups.length;
+          dl.groups.push({ parent: cx.group, alpha: shapeFade, blend: "normal", clip: clip, filters: null, margin: 0 });
+          if (v) v.groupBegin(group, dl.groups[group]);
+          if (e.mg && run) { run.gid = group; run.fade = shapeFade; }
+        }
+        color = concat(cx.c, [fx[0], fx[1], fx[2], 1, fx[4], fx[5], fx[6], 0]);
+      } else {
+        endRun(run, dl, v);
       }
       if (e.tf) evalField(e.tf, e.n || "", xf, color, group, clip, masks, dl, child, v);
       else {
@@ -405,8 +431,10 @@ var AniCraft = (function () {
         }
       }
       if (filters && v) v.groupEnd(group, dl.groups[group]);
+      else if (fadedShape && !e.mg && v) v.groupEnd(group, dl.groups[group]);
       return;
     }
+    endRun(run, dl, v);
     const sym = M.symbols[e.y];
     if (!sym) return;
     const len = M.timelines[sym.tl].n;

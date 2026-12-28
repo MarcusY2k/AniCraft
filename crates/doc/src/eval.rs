@@ -1048,7 +1048,8 @@ fn eval_timeline(doc: &Document, tl: &Timeline, frame: u32, cx: &Ctx<'_>, out: &
         // Data bindings (ADR 0118): a table's column in place of a bound instance's property.
         let elements = doc.bound_elements(elements, frame);
         let merged = std::cell::Cell::new(usize::MAX);
-        let lc = LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: &merged };
+        let fade_run = std::cell::Cell::new(None);
+        let lc = LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: &merged, fade_run: &fade_run };
         // A layer below full opacity (its own, or a folder's it is in; ADR 0111) fades as one:
         // its artwork composites in a group, and the group blends at the layer's opacity, so
         // its overlapping parts don't show through each other. The layer's effects and the
@@ -1091,6 +1092,10 @@ struct LayerCtx<'a> {
     /// (`usize::MAX` before the first): a merged shape that goes in at that length follows
     /// another of the same drawing ([`DisplayItem::joins`]).
     merged: &'a std::cell::Cell<usize>,
+    /// The fade group the layer's current run of merged shapes fades in, and its alpha's bits:
+    /// consecutive pieces of one raw drawing at the same fade share it, so a stroke piece over
+    /// a fill piece doesn't show through it (see the Shape arm of [`eval_element`]).
+    fade_run: &'a std::cell::Cell<Option<(u32, u32)>>,
 }
 
 fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, out: &mut DisplayList, play: Option<&Play<'_>>) {
@@ -1099,7 +1104,7 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
     if !cx.work.visit(el) {
         return;
     }
-    let LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: _ } = *lc;
+    let LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: _, fade_run: _ } = *lc;
     // In the player, a symbol instance has its own path, and maybe properties a script set.
     let child = match (&el.kind, play) {
         (ElementKind::Symbol { .. }, Some(p)) => Some(p.child(el.id)),
@@ -1138,14 +1143,31 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             // its fill and stroke composite together, then blend at the shape's alpha, so
             // where the stroke lies over the fill the two don't show through each other.
             // (Breaking a faded instance apart puts its alpha on the shape; without this the
-            // overlap would blend twice and the look would change. A shape with only a fill
-            // or only a stroke is one paint already, and mask artwork ignores opacity.)
+            // overlap would blend twice and the look would change. Mask artwork ignores
+            // opacity.) Breaking that shape apart again turns it into raw pieces — a fill
+            // piece and a stroke piece, both carrying the alpha — so consecutive merged
+            // pieces at the same fade share one fade group too. A lone fill-only or
+            // stroke-only drawing object is one paint already and needs no group.
             let fade = fx.alpha_factor().unwrap_or(1.0);
-            let (color, group) = if masks.is_none() && fill.is_some() && stroke.is_some() && fade < 1.0 - 1e-4 {
-                let gid = out.groups.len() as u32;
-                out.groups.push(Group { parent: cx.group, alpha: fade, blend: crate::BlendMode::Normal, filters: Arc::from(Vec::new()), clip });
+            let (color, group) = if masks.is_none() && fade < 1.0 - 1e-4 && (s.merge || (fill.is_some() && stroke.is_some())) {
+                let gid = match lc.fade_run.get() {
+                    Some((gid, bits)) if s.merge && joins && bits == fade.to_bits() => gid,
+                    _ => {
+                        let gid = out.groups.len() as u32;
+                        out.groups.push(Group { parent: cx.group, alpha: fade, blend: crate::BlendMode::Normal, filters: Arc::from(Vec::new()), clip });
+                        gid
+                    }
+                };
+                if s.merge {
+                    lc.fade_run.set(Some((gid, fade.to_bits())));
+                }
                 (cx.color.concat(&fx.without_alpha()), Some(gid))
             } else {
+                if s.merge {
+                    // An unfaded (or mask) piece ends the run: a later faded piece must not
+                    // reuse a group whose items are no longer an unbroken run.
+                    lc.fade_run.set(None);
+                }
                 (color, cx.group)
             };
             out.items.push(DisplayItem {
@@ -1241,7 +1263,8 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             let inner = Ctx { color, depth: cx.depth + 1, root: Some((root_layer, root_el)), group, slice: None, camera: None, ..*cx };
             // A group's raw shapes merge only with each other: a drawing of their own.
             let merged = std::cell::Cell::new(usize::MAX);
-            let lc = LayerCtx { xf, merged: &merged, ..*lc };
+            let fade_run = std::cell::Cell::new(None);
+            let lc = LayerCtx { xf, merged: &merged, fade_run: &fade_run, ..*lc };
             for m in members.layers.iter().rev().filter(|l| l.visible && l.kind != LayerKind::Guide).filter_map(|l| l.keyframe_at(0)).flat_map(|k| k.elements.iter()) {
                 eval_element(doc, &inner, &lc, m, out, play);
             }

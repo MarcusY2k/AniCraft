@@ -569,6 +569,39 @@ fn stroke_caps_joins_and_dashes_reach_the_page() {
 }
 
 #[test]
+fn a_faded_filled_stroked_shape_and_its_raw_pieces_fade_as_one_in_the_page() {
+    use anicraft_doc::Stroke;
+    let mut doc = Document::default();
+    let el = |id: u64, shape: Shape, alpha: f32| {
+        Arc::new(Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color: ColorEffect::Alpha(alpha), kind: ElementKind::Shape(shape) })
+    };
+    let object = Shape::filled(Path::rect(10.0, 10.0, 80.0, 60.0), Paint::Solid(Rgba::hex(0xff0000))).with_stroke(Rgba::hex(0x0000ff), 20.0);
+    let mut fill_piece = Shape::filled(Path::rect(110.0, 10.0, 80.0, 60.0), Paint::Solid(Rgba::hex(0xff0000)));
+    fill_piece.merge = true;
+    let stroke_piece = Shape {
+        path: Arc::new(Path::rect(110.0, 10.0, 80.0, 60.0)),
+        fill: None,
+        stroke: Some(Stroke::new(Rgba::hex(0x0000ff), 20.0)),
+        fill_rule: FillRule::NonZero,
+        merge: true,
+        warp: None,
+        primitive: None,
+    };
+    let elements = vec![el(1, object, 0.5), el(2, fill_piece, 0.5), el(3, stroke_piece, 0.5), rect(4, 210.0, 10.0, 40.0, 40.0, 0x00ff00)];
+    Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap().elements = elements;
+    let m = movie(&doc, &HtmlOptions::default());
+    let mut js = Js::new(&m);
+    js.eval("P.start()");
+    let st = start(&doc, &mut NoScripts).state;
+    // Same items, groups and colour effects as the Rust evaluator: the object in its own
+    // fade group, the two raw pieces sharing one, the opaque rectangle in none.
+    same_display_list(&mut js, &m, &doc, &st, "faded shape and raw pieces");
+    let dl = evaluate_player(&doc, &st);
+    assert_eq!(dl.groups.len(), 2);
+    assert_eq!((dl.items[0].group, dl.items[1].group, dl.items[2].group, dl.items[3].group), (Some(0), Some(1), Some(1), None));
+}
+
+#[test]
 fn what_does_not_carry_across_is_reported() {
     let mut doc = fixture();
     let tl = doc.timeline_mut(0);

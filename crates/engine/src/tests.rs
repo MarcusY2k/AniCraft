@@ -767,6 +767,9 @@ fn break_apart_of_a_half_faded_outlined_shape_keeps_its_pixels() {
     assert_ne!(faded, opaque, "the fade must show before break apart");
     run(&mut s, "modify.break_apart", json!({}));
     assert_eq!(commands_png(&s), faded, "breaking apart must not change how the faded shape looks");
+    // Again: the drawing object becomes raw fill and stroke pieces, still at the same fade.
+    run(&mut s, "modify.break_apart", json!({}));
+    assert_eq!(commands_png(&s), faded, "breaking the faded shape into raw pieces must not change its look either");
 }
 
 fn commands_png(s: &Session) -> Vec<u8> {

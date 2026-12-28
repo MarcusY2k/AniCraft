@@ -538,8 +538,10 @@ impl<'a> Bake<'a> {
 
     /// A shape item: `p` path, `f` paint, `s` stroke `[r, g, b, a, width]`, `k` its style when
     /// not round and solid (`c` cap, `j` join, `ml` miter limit, `d` dash lengths and `o` their
-    /// offset, in local units like the width), `eo` even-odd, `m` transform, `c` colour effect.
-    fn shape(&mut self, path: &Arc<Path>, m: &Affine, fx: &ColorTransform, fill: Option<&Paint>, stroke: Option<&anicraft_doc::Stroke>, rule: FillRule) -> Value {
+    /// offset, in local units like the width), `eo` even-odd, `mg` a merged raw piece (a run of
+    /// them at one fade fades as one in the player, as in the evaluator), `m` transform, `c`
+    /// colour effect.
+    fn shape(&mut self, path: &Arc<Path>, m: &Affine, fx: &ColorTransform, fill: Option<&Paint>, stroke: Option<&anicraft_doc::Stroke>, rule: FillRule, merge: bool) -> Value {
         let mut o = Map::new();
         o.insert("p".into(), json!(self.path(path)));
         if let Some(p) = fill {
@@ -555,6 +557,9 @@ impl<'a> Bake<'a> {
         }
         if rule == FillRule::EvenOdd {
             o.insert("eo".into(), json!(1));
+        }
+        if merge {
+            o.insert("mg".into(), json!(1));
         }
         if let Some(m) = matrix(m) {
             o.insert("m".into(), m);
@@ -696,15 +701,15 @@ impl<'a> Bake<'a> {
                     // caps, joins and dashes included).
                     Some(st) => {
                         if let Some(p) = &s.fill {
-                            out.push(self.shape(&s.path, &el.transform, &el.color.transform(), Some(p), None, s.fill_rule));
+                            out.push(self.shape(&s.path, &el.transform, &el.color.transform(), Some(p), None, s.fill_rule, s.merge));
                         }
                         let outline = stroke_outline(&s.path, &el.transform, st, crate::TOLERANCE);
                         if !outline.is_empty() {
                             let fill = Paint::Solid(st.color);
-                            out.push(self.shape(&Arc::new(outline), &Affine::IDENTITY, &el.color.transform(), Some(&fill), None, FillRule::NonZero));
+                            out.push(self.shape(&Arc::new(outline), &Affine::IDENTITY, &el.color.transform(), Some(&fill), None, FillRule::NonZero, s.merge));
                         }
                     }
-                    None => out.push(self.shape(&s.path, &el.transform, &el.color.transform(), s.fill.as_ref(), stroke, s.fill_rule)),
+                    None => out.push(self.shape(&s.path, &el.transform, &el.color.transform(), s.fill.as_ref(), stroke, s.fill_rule, s.merge)),
                 }
             }
             // The camera is the view, not artwork (ADR 0027): it is baked into the layers.
@@ -726,7 +731,7 @@ impl<'a> Bake<'a> {
                 None if anicraft_doc::any_active_filter(&t.filters) => {
                     let pieces = t.fill_paths();
                     let fill = Paint::Solid(pieces.first().map_or(t.color, |p| p.0));
-                    let mut item = self.shape(&t.outline, &el.transform, &el.color.transform(), Some(&fill), None, FillRule::NonZero);
+                    let mut item = self.shape(&t.outline, &el.transform, &el.color.transform(), Some(&fill), None, FillRule::NonZero, false);
                     if let Some(o) = item.as_object_mut() {
                         if pieces.len() > 1 {
                             let pp: Vec<Value> = pieces.iter().map(|(c, _, p)| json!([self.path(p), self.paint(&Paint::Solid(*c))])).collect();
@@ -739,7 +744,7 @@ impl<'a> Bake<'a> {
                 None => {
                     for (color, _, path) in t.fill_paths() {
                         let fill = Paint::Solid(color);
-                        out.push(self.shape(&path, &el.transform, &el.color.transform(), Some(&fill), None, FillRule::NonZero));
+                        out.push(self.shape(&path, &el.transform, &el.color.transform(), Some(&fill), None, FillRule::NonZero, false));
                     }
                 }
             },
