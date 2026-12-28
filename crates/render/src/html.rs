@@ -30,7 +30,7 @@ use crate::stroke::stroke_outline;
 use anicraft_doc::actions::as3::Decls;
 use anicraft_doc::actions::{Action, FrameRef, Seg, Target};
 use anicraft_doc::player::TimelineRef;
-use anicraft_doc::{ColorTransform, Document, Element, ElementKind, FIELD_GUTTER, FrameScript, Join, Layer, LayerKind, MAX_FIELD_CHARS, MaskMode, Paint, Rgba, SoundFormat, SoundSync, SymbolId, SymbolKind, TextAlign, Timeline, base64_encode, evaluate_shown, guide_walk, instance_start};
+use anicraft_doc::{ColorTransform, Document, Element, ElementKind, FIELD_GUTTER, FrameScript, Join, Layer, LayerKind, MAX_FIELD_CHARS, MaskMode, MAX_GROUP_DEPTH, Paint, Rgba, SoundFormat, SoundSync, SymbolId, SymbolKind, TextAlign, Timeline, base64_encode, evaluate_shown, guide_walk, instance_start};
 use anicraft_geom::{Affine, FillRule, Path, PathCmd};
 use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -447,12 +447,9 @@ struct Bake<'a> {
     sounds: Vec<Value>,
     sound_ix: HashMap<u64, usize>,
     notes: BTreeMap<&'static str, BTreeSet<u64>>,
-    /// The current run of merged raw pieces at one fade in the layer being baked, as
-    /// (the fade's bits, the run's identity): pieces of a run share an `mg` identity, so the
-    /// player fades them as one group. The identity is computed before the colour effect's
-    /// alpha is rounded for the page, and a run never crosses a layer, a group, or another
-    /// element. Reset with its counter at each layer, so identical frames bake identically.
-    fade_run: Option<(u32, u32)>,
+    /// Identity counter for fade groups (`mg`): a filled, stroked shape below full
+    /// opacity fades as one in the player, as in the evaluator. Reset at each layer,
+    /// so identical frames bake identically.
     next_fade_run: u32,
 }
 
@@ -693,13 +690,14 @@ impl<'a> Bake<'a> {
     }
 
     /// The items of one element on `layer` at frame `f` (its keyframe starts at `start`).
-    fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, out: &mut Vec<Value>) {
+    /// `alpha_offset` says an authored group around it (or it itself, before composition)
+    /// carries an alpha offset: composition can cancel offsets out, and a cancelled offset
+    /// must not make the shape fade as one group when the evaluator keeps its paints apart.
+    fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, out: &mut Vec<Value>, alpha_offset: bool, depth: usize) {
         if !el.transform.is_finite() {
-            self.fade_run = None;
             return;
         }
         if !matches!(&el.kind, ElementKind::Shape(_)) {
-            self.fade_run = None;
         }
         match &el.kind {
             ElementKind::Shape(s) => {
@@ -708,34 +706,21 @@ impl<'a> Bake<'a> {
                     self.notes.entry(WARPED_BITMAPS).or_default().insert(el.id.0);
                 }
                 let stroke = s.stroke.as_ref().filter(|st| st.width.is_finite() && st.width > 0.0);
-                let profiled = stroke.is_some_and(|st| st.profile.is_some());
-                // The fade run this shape's items belong to, if any: merged pieces at one
-                // fade share a run; a filled, stroked drawing object gets a run of its own
-                // (its variable-width stroke may bake as a second item), joining no
-                // neighbours. Eligibility is decided here, before the colour effect's alpha
-                // offset is rounded for the page, so the player never infers it.
-                let fade = el.color.transform().alpha_factor().filter(|a| *a < 1.0 - 1e-4);
-                let run = match (fade, s.merge) {
-                    (Some(a), true) => {
-                        let id = match self.fade_run {
-                            Some((bits, id)) if bits == a.to_bits() => id,
-                            _ => {
-                                self.next_fade_run += 1;
-                                self.next_fade_run
-                            }
-                        };
-                        self.fade_run = Some((a.to_bits(), id));
-                        Some(id)
-                    }
-                    (Some(_), false) if s.fill.is_some() && stroke.is_some() => {
-                        self.fade_run = None;
+                // The fade group this shape's items belong to, if any: a filled, stroked
+                // shape below full opacity fades as one (its variable-width stroke may bake
+                // as a second item), as the evaluator groups it. Raw fill and stroke pieces
+                // keep their alpha per item, as the evaluator leaves them; the renderer's
+                // joined coverage adds their shared edge up. Eligibility is decided here,
+                // before the colour effect's alpha offset is rounded for the page, and an
+                // alpha offset anywhere in the authored chain keeps the paints apart, so
+                // the player never infers it from a cancelled offset.
+                let fade = (!alpha_offset).then(|| el.color.transform().alpha_factor()).flatten().filter(|a| *a < 1.0 - 1e-4);
+                let run = match fade {
+                    Some(_) if s.fill.is_some() && stroke.is_some() => {
                         self.next_fade_run += 1;
                         Some(self.next_fade_run)
                     }
-                    _ => {
-                        self.fade_run = None;
-                        None
-                    }
+                    _ => None,
                 };
                 match stroke.filter(|st| st.profile.is_some()) {
                     // A variable-width stroke is the filled outline the renderer fills (its
@@ -758,14 +743,19 @@ impl<'a> Bake<'a> {
             // A group's members, placed and coloured by it, as if they stood on its layer (ADR
             // 0073). (A translucent group's members fade one by one here.)
             ElementKind::Group { .. } => {
-                // A fade run never crosses a group's boundary, as in the evaluator. (Nested
-                // groups flatten with the outer one here, as they already did.)
-                self.fade_run = None;
-                for m in anicraft_doc::expand_groups(std::slice::from_ref(&Arc::new(el.clone()))).iter() {
-                    self.element(m, layer, f, start, out);
+                // A fade run never crosses a group's boundary, as in the evaluator, nested
+                // groups included: walk the members here instead of flattening them, so each
+                // authored group ends the run and its alpha offset stays in context.
+                    if depth < MAX_GROUP_DEPTH {
+                    for m in el.kind.group_members() {
+                        let offset = alpha_offset || el.color.transform().add[3] != 0.0 || m.color.transform().add[3] != 0.0;
+                        let mut placed = (*m).clone();
+                        placed.transform = el.transform.mul(&m.transform);
+                        placed.color = el.color.nested(&m.color);
+                        self.element(&placed, layer, f, start, out, offset, depth + 1);
+                    }
                 }
-                self.fade_run = None;
-            }
+                }
             ElementKind::Text(t) => match &t.field {
                 Some(f) => {
                     let item = self.field(el, t, f);
@@ -937,13 +927,12 @@ impl<'a> Bake<'a> {
                 }
                 let walk = layer.parent.and_then(|p| tl.layer(p)).filter(|g| g.kind == LayerKind::Guide).and_then(|g| guide_walk(g, f));
                 let mut items = Vec::new();
-                self.fade_run = None;
-                self.next_fade_run = 0;
+                    self.next_fade_run = 0;
                 let mut any = false;
                 if let Some((start, els)) = evaluate_shown(layer, f, walk.as_ref(), self.doc.stage.fps) {
                     any = !els.is_empty();
                     for el in els.iter() {
-                        self.element(el, layer, f, start, &mut items);
+                        self.element(el, layer, f, start, &mut items, el.color.transform().add[3] != 0.0, 0);
                     }
                 }
                 // (A layer drawn as a group stays when it has elements, drawing or not: it is
@@ -1125,7 +1114,6 @@ pub fn movie(doc: &Document, opts: &HtmlOptions) -> Movie {
         sounds: Vec::new(),
         sound_ix: HashMap::new(),
         notes: BTreeMap::new(),
-        fade_run: None,
         next_fade_run: 0,
     };
     let scenes = doc.scenes.len();

@@ -726,15 +726,17 @@ struct Prepared {
     run: u32,
 }
 
-/// Per item, the run of joined fills its fill is in, or 0 ([`Fill::run`]): an item that joins
-/// the one before it ([`DisplayItem::joins`]) when both fills are drawn as fills, in the same
-/// layer, clip and group, with nothing drawn between them (the earlier one has no stroke).
+/// Per item, the run of joined fills its paint is in, or 0 ([`Fill::run`]): an item that joins
+/// the one before it ([`DisplayItem::joins`]) when both are single paints drawn as fills (a
+/// stroke piece's outline is a fill here), in the same layer, clip and group, with nothing
+/// drawn between them. A filled, stroked item is two paints, so it joins neither neighbour:
+/// its stroke is drawn between its fill and whatever follows.
 fn joined_runs(dl: &DisplayList) -> Vec<u32> {
     let mut out = vec![0u32; dl.items.len()];
-    let plain = |i: &DisplayItem| i.fill.is_some() && i.outline.is_none() && !i.guide && i.warp.is_none();
+    let plain = |i: &DisplayItem| i.fill.is_some() != i.stroke.is_some() && i.outline.is_none() && !i.guide && i.warp.is_none();
     for (at, pair) in dl.items.windows(2).enumerate() {
         let [a, b] = pair else { continue };
-        if !(b.joins && plain(a) && plain(b) && a.stroke.is_none() && a.layer == b.layer && a.clip == b.clip && a.group == b.group && a.masks == b.masks) {
+        if !(b.joins && plain(a) && plain(b) && a.layer == b.layer && a.clip == b.clip && a.group == b.group && a.masks == b.masks) {
             continue;
         }
         let Some(&before) = out.get(at) else { continue };
@@ -1206,7 +1208,9 @@ fn prepare(item: &DisplayItem, view: &Affine, surface: IRect, soft: bool, cut: b
         push(polys, item.fill_rule, shader, run);
     }
     if let Some((polys, shader)) = stroke {
-        push(polys, FillRule::NonZero, shader, 0);
+        // A stroke piece with no fill is one paint: its outline joins its neighbours' fills
+        // along their shared edge. A filled shape's stroke is a second paint over its fill.
+        push(polys, FillRule::NonZero, shader, if item.fill.is_none() { run } else { 0 });
     }
     out
 }

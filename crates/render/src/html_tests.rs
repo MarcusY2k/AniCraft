@@ -569,7 +569,7 @@ fn stroke_caps_joins_and_dashes_reach_the_page() {
 }
 
 #[test]
-fn a_faded_filled_stroked_shape_and_its_raw_pieces_fade_as_one_in_the_page() {
+fn a_faded_filled_stroked_shape_fades_as_one_in_the_page_and_its_raw_pieces_keep_their_alpha() {
     use anicraft_doc::Stroke;
     let mut doc = Document::default();
     let el = |id: u64, shape: Shape, alpha: f32| {
@@ -594,11 +594,45 @@ fn a_faded_filled_stroked_shape_and_its_raw_pieces_fade_as_one_in_the_page() {
     js.eval("P.start()");
     let st = start(&doc, &mut NoScripts).state;
     // Same items, groups and colour effects as the Rust evaluator: the object in its own
-    // fade group, the two raw pieces sharing one, the opaque rectangle in none.
+    // fade group, the two raw pieces keeping their alpha per item, the opaque rectangle
+    // in none.
     same_display_list(&mut js, &m, &doc, &st, "faded shape and raw pieces");
     let dl = evaluate_player(&doc, &st);
-    assert_eq!(dl.groups.len(), 2);
-    assert_eq!((dl.items[0].group, dl.items[1].group, dl.items[2].group, dl.items[3].group), (Some(0), Some(1), Some(1), None));
+    assert_eq!(dl.groups.len(), 1);
+    assert_eq!((dl.items[0].group, dl.items[1].group, dl.items[2].group, dl.items[3].group), (Some(0), None, None, None));
+}
+
+#[test]
+fn cancelled_alpha_offsets_and_nested_groups_keep_their_boundaries_in_the_page() {
+
+    let shape = |id: u64, x: f32, color: ColorEffect| {
+        let sh = Shape::filled(Path::rect(x, 10.0, 80.0, 60.0), Paint::Solid(Rgba::hex(0xff0000))).with_stroke(Rgba::hex(0x0000ff), 20.0);
+        Arc::new(Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color, kind: ElementKind::Shape(sh) })
+    };
+    let group = |id: u64, layer: u64, color: ColorEffect, members: Vec<Arc<Element>>| {
+        Arc::new(Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color, kind: ElementKind::group(LayerId(layer), members) })
+    };
+    let advanced = |mul: f32, add: f32| ColorEffect::Advanced(ColorTransform { mul: [1.0, 1.0, 1.0, mul], add: [0.0, 0.0, 0.0, add] });
+    let mut doc = Document::default();
+    // The offsets cancel when composed, but each source effect keeps its paints apart in
+    // the evaluator, so the page must not fade the shape as one group either.
+    let cancelled = group(10, 100, advanced(0.5, 0.1), vec![shape(11, 10.0, advanced(0.5, -0.2))]);
+    // Two nested sibling groups, each holding a half-faded filled, stroked shape: each
+    // shape fades in a group of its own, never one shared across the boundary.
+    let nested = group(20, 200, ColorEffect::default(), vec![
+        group(21, 201, ColorEffect::default(), vec![shape(22, 110.0, ColorEffect::Alpha(0.5))]),
+        group(23, 202, ColorEffect::default(), vec![shape(24, 210.0, ColorEffect::Alpha(0.5))]),
+    ]);
+    Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap().elements = vec![cancelled, nested];
+    let m = movie(&doc, &HtmlOptions::default());
+    let items = m.json["contents"][0]["l"][0]["e"].as_array().unwrap();
+    assert_eq!(items.len(), 3, "{items:?}");
+    assert!(items[0].get("mg").is_none(), "cancelled offsets must not group: {items:?}");
+    assert!(items[1]["mg"].is_u64() && items[2]["mg"].is_u64() && items[1]["mg"] != items[2]["mg"], "nested groups share a fade group: {items:?}");
+    let mut js = Js::new(&m);
+    js.eval("P.start()");
+    let st = start(&doc, &mut NoScripts).state;
+    same_display_list(&mut js, &m, &doc, &st, "cancelled offsets and nested groups");
 }
 
 #[test]

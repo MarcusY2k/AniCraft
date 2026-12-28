@@ -845,11 +845,11 @@ fn raw_stroke_runs_with_different_colour_effects_keep_them_in_a_shape_tween() {
     let strokes: Vec<_> = list.items.iter().filter(|i| i.stroke.is_some()).collect();
     assert_eq!(list.items.len(), 2);
     assert_eq!(strokes.len(), 2);
-    // The run that the tween shrinks away (element 2) keeps its alpha, as its fade group's
-    // alpha (a merged piece fades as one with its drawing); the first keeps none.
+    // The run that the tween shrinks away (element 2) keeps its alpha on the item itself
+    // (a raw piece is one paint and needs no fade group); the first keeps none.
     let by = |e: u64| strokes.iter().find(|i| i.element == ElementId(e)).unwrap();
     assert_eq!(list.effective_alpha(by(2)), 0.5, "the later run lost its alpha");
-    assert!(by(2).group.is_some() && by(2).color.mul[3] == 1.0, "the alpha is the group's, not the item's");
+    assert!(by(2).group.is_none() && by(2).color.mul[3] == 0.5, "the alpha is the item's, not a group's");
     assert_eq!(by(1).color, ColorEffect::None.transform(), "the first run took the later run's colour");
     assert_eq!(list.effective_alpha(by(1)), 1.0);
 }

@@ -169,3 +169,24 @@ fn joined_fills_fade_together_in_a_group() {
         }
     }
 }
+
+#[test]
+fn a_stroke_piece_joins_the_fill_beside_it() {
+    // Breaking a faded filled, stroked shape apart leaves a fill piece and a stroke piece
+    // side by side at the same alpha: joined coverage adds their shared edge up, so no
+    // background leaks through it and the edge is no denser than the rest.
+    let mut items = halves(true, Rgba::new(1.0, 0.0, 0.0, 0.5), BLUE);
+    items[1].fill = None;
+    items[1].stroke = Some(anicraft_doc::Stroke::new(BLUE, 2.0));
+    let dl = DisplayList { items, ..Default::default() };
+    let runs = joined_runs(&dl);
+    assert!(runs[0] != 0 && runs[0] == runs[1], "{runs:?}");
+}
+
+#[test]
+fn joined_fills_at_different_fades_keep_their_shared_edge() {
+    // A half-transparent fill beside an opaque one: the shared edge is covered by both
+    // together, so the background does not leak through it.
+    let pm = draw(halves(true, Rgba::new(1.0, 0.0, 0.0, 0.5), BLUE), askew(), Some(Rgba::WHITE));
+    assert!(leak(&pm) < 0.02, "{}", leak(&pm));
+}

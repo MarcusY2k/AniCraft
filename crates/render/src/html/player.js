@@ -398,7 +398,7 @@ var AniCraft = (function () {
       // decided before the colour effect is rounded for the page.
       const filters = masks === null && Array.isArray(e.fx) && e.fx.length ? e.fx : null;
       const shapeFade = fx[7] === 0 ? Math.min(Math.max(fx[3], 0), 1) : 1;
-      const fadedShape = !e.tf && !filters && masks === null && e.mg !== undefined;
+      const fadedShape = !e.tf && !filters && masks === null && e.mg !== undefined && cx.c[7] === 0;
       let color = concat(cx.c, fx), group = cx.group;
       if (filters) {
         endRun(run, dl, v);
