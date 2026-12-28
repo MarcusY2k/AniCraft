@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **Saving through a symbolic link keeps the link.** Saving a document whose file is a symbolic
+  link now writes the file the link points at, instead of replacing the link with a regular file
+  and leaving its target unchanged. A save that fails partway also removes its temporary file
+  instead of leaving it beside the document.
+
 ## 0.4.0 (2026-12-28)
 
 * **Selecting a frame selects its artwork for Edit Multiple Frames** (#1025, #1077). Clicking a

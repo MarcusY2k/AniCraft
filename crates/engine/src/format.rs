@@ -338,6 +338,9 @@ pub(crate) fn read_json(path: &std::path::Path) -> Result<String, EngineError> {
 
 pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
     let json = to_json(doc)?;
+    // Saving through a symlink writes the file it points at and keeps the link: renaming over
+    // the link itself would replace it with a regular file and leave its target unchanged.
+    let path = &save_target(path)?;
     // Write next to the target, then rename: a crash mid-write never corrupts the old file.
     // The temp name is unguessable and created exclusively, so a planted file or symlink can't redirect the write.
     let tmp = path.with_extension(format!("anicraft.{}.tmp", crate::vfs::random_suffix()));
@@ -347,6 +350,24 @@ pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
         return Err(e.into());
     }
     Ok(())
+}
+
+/// The file a save to `path` replaces: `path` itself, or the file its symlink chain points at
+/// (a relative link resolves beside the link). A link to a file that is not there yet resolves
+/// to that file, so the save creates it and the link then points at the saved document. The
+/// in-memory store has no links, so there `path` stands. Writing the resolved file still goes
+/// through `vfs`, so an agent's automation roots refuse a target outside them.
+fn save_target(path: &std::path::Path) -> Result<std::path::PathBuf, EngineError> {
+    if crate::vfs::in_memory() {
+        return Ok(path.to_path_buf());
+    }
+    let mut target = path.to_path_buf();
+    // The same bound the operating system puts on following links.
+    for _ in 0..40 {
+        let Ok(link) = std::fs::read_link(&target) else { return Ok(target) };
+        target = if link.is_absolute() { link } else { target.parent().map_or_else(|| link.clone(), |dir| dir.join(&link)) };
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::FilesystemLoop, format!("{} is a loop of symbolic links", path.display())).into())
 }
 
 #[cfg(test)]
@@ -393,6 +414,26 @@ mod tests {
         let d = sample::demo();
         let back = from_json(&to_json(&d).unwrap()).unwrap();
         assert_eq!(d, back);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_through_a_symlink_writes_its_target_and_keeps_the_link() {
+        let dir = std::env::temp_dir().join(format!("anicraft-save-link-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(dir.join("real")).unwrap();
+        let target = dir.join("real").join("walk.anicraft");
+        std::fs::write(&target, "old").unwrap();
+        // A relative link, and a second link to the first: the save follows both.
+        std::os::unix::fs::symlink("real/walk.anicraft", dir.join("link.anicraft")).unwrap();
+        std::os::unix::fs::symlink("link.anicraft", dir.join("alias.anicraft")).unwrap();
+        let d = sample::demo();
+        save(&d, &dir.join("alias.anicraft")).unwrap();
+        assert!(dir.join("alias.anicraft").symlink_metadata().unwrap().file_type().is_symlink(), "the alias was replaced by a regular file");
+        assert!(dir.join("link.anicraft").symlink_metadata().unwrap().file_type().is_symlink(), "the link was replaced by a regular file");
+        assert_eq!(load(&target).unwrap(), d, "the target holds the saved document");
+        let left: Vec<_> = std::fs::read_dir(dir.join("real")).unwrap().flatten().map(|e| e.file_name()).collect();
+        assert_eq!(left.len(), 1, "no temporary file is left beside the target: {left:?}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
