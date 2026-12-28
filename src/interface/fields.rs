@@ -174,7 +174,7 @@ impl<N: Numeric> Widget for Number<'_, N> {
 pub struct Input<'a> {
     field: TextField<'a>,
     width: f32,
-    salt: Option<egui::Id>,
+    salt: Option<egui::IdSalt>,
 }
 
 impl<'a> Input<'a> {
@@ -186,8 +186,8 @@ impl<'a> Input<'a> {
         }
     }
     /// A stable identity, so focus and the edit in progress survive the row being rebuilt.
-    pub fn id_salt(mut self, salt: impl std::hash::Hash + std::fmt::Debug) -> Self {
-        self.salt = Some(egui::Id::new(salt));
+    pub fn id_salt(mut self, salt: impl egui::AsIdSalt) -> Self {
+        self.salt = Some(egui::IdSalt::new(salt));
         self
     }
     pub fn name(mut self, name: &str) -> Self {
@@ -220,7 +220,7 @@ impl Widget for Input<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
         let width = self.width.min(ui.available_width()).max(ui.spacing().interact_size.x);
         let (auto, rect) = ui.allocate_space(egui::vec2(width, ui.spacing().interact_size.y));
-        let id = self.salt.map_or(auto, |salt| ui.id().with(salt));
+        let id = self.salt.map_or(auto, |salt| ui.make_persistent_id(salt));
         let edit = self.field.id(id).show_at(ui, rect);
         let mut response = edit.response;
         if edit.events.landed().is_some() {
