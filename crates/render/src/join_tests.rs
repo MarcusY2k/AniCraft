@@ -170,17 +170,49 @@ fn joined_fills_fade_together_in_a_group() {
     }
 }
 
+fn faded_half() -> Vec<anicraft_doc::Group> {
+    vec![anicraft_doc::Group { parent: None, alpha: 0.5, blend: BlendMode::Normal, filters: Arc::from(Vec::new()), clip: None }]
+}
+
 #[test]
-fn a_stroke_piece_joins_the_fill_beside_it() {
-    // Breaking a faded filled, stroked shape apart leaves a fill piece and a stroke piece
-    // side by side at the same alpha: joined coverage adds their shared edge up, so no
-    // background leaks through it and the edge is no denser than the rest.
-    let mut items = halves(true, Rgba::new(1.0, 0.0, 0.0, 0.5), BLUE);
+fn a_stroke_piece_does_not_join_the_fill_it_overlaps() {
+    // A raw stroke's inner half lies over its own fill, not beside it: a run would add the two
+    // up side by side and count the overlap twice. So the stroke is drawn over the fill, as a
+    // single paint is outside a group.
+    let mut items = halves(true, RED, BLUE);
     items[1].fill = None;
     items[1].stroke = Some(anicraft_doc::Stroke::new(BLUE, 2.0));
     let dl = DisplayList { items, ..Default::default() };
-    let runs = joined_runs(&dl);
+    assert_eq!(joined_runs(&dl), [0, 0]);
+}
+
+#[test]
+fn stroke_pieces_join_each_other_only_in_a_faded_group() {
+    // Stroke-only pieces of one outline join in a faded group (their overlaps are united
+    // there), and nowhere else: unfaded, each is drawn over what is below.
+    let strokes = |group: Option<u32>| {
+        let mut items = halves(true, RED, BLUE);
+        for i in &mut items {
+            i.fill = None;
+            i.stroke = Some(anicraft_doc::Stroke::new(BLUE, 2.0));
+            i.group = group;
+        }
+        items
+    };
+    let outside = DisplayList { items: strokes(None), ..Default::default() };
+    assert_eq!(joined_runs(&outside), [0, 0]);
+    let inside = DisplayList { items: strokes(Some(0)), groups: faded_half(), ..Default::default() };
+    let runs = joined_runs(&inside);
     assert!(runs[0] != 0 && runs[0] == runs[1], "{runs:?}");
+    // A stroke piece never joins a fill piece beside it, faded or not: the group composites it over.
+    let mut mixed = halves(true, RED, BLUE);
+    for i in &mut mixed {
+        i.group = Some(0);
+    }
+    mixed[1].fill = None;
+    mixed[1].stroke = Some(anicraft_doc::Stroke::new(BLUE, 2.0));
+    let mixed = DisplayList { items: mixed, groups: faded_half(), ..Default::default() };
+    assert_eq!(joined_runs(&mixed), [0, 0]);
 }
 
 /// The most green shows beyond what the fills alone give, well inside the square. Over white a

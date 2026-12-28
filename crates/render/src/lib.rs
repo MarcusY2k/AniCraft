@@ -736,16 +736,24 @@ struct Prepared {
 }
 
 /// Per item, the run of joined fills its paint is in, or 0 ([`Fill::run`]): an item that joins
-/// the one before it ([`DisplayItem::joins`]) when both are single paints drawn as fills (a
-/// stroke piece's outline is a fill here), in the same layer, clip and group, with nothing
-/// drawn between them. A filled, stroked item is two paints, so it joins neither neighbour:
-/// its stroke is drawn between its fill and whatever follows.
+/// the one before it ([`DisplayItem::joins`]) when both are single paints of the same kind, in
+/// the same layer, clip and group, with nothing drawn between them. Fills join fills. A stroke
+/// piece joins only other stroke pieces, and only inside a faded group: there the group
+/// composites it over its fills, and its overlaps with one another are united
+/// ([`unite_stroke_pieces`]). Anywhere else a stroke is drawn over what is below, as one paint:
+/// a run adds its fills up as side by side, so a stroke that overlaps its own fill (its inner
+/// half does) would be counted twice. A filled, stroked item is two paints, so it joins neither
+/// neighbour.
 fn joined_runs(dl: &DisplayList) -> Vec<u32> {
     let mut out = vec![0u32; dl.items.len()];
     let plain = |i: &DisplayItem| i.fill.is_some() != i.stroke.is_some() && i.outline.is_none() && !i.guide && i.warp.is_none();
+    let faded = |i: &DisplayItem| i.group.and_then(|g| dl.groups.get(g as usize)).is_some_and(|g| g.alpha < 1.0 - 1e-4);
+    // The kind of paint a single paint is; a stroke outside a faded group has none and never joins.
+    let kind = |i: &DisplayItem| if i.fill.is_some() { Some(0) } else if faded(i) { Some(1) } else { None };
     for (at, pair) in dl.items.windows(2).enumerate() {
         let [a, b] = pair else { continue };
-        if !(b.joins && plain(a) && plain(b) && a.layer == b.layer && a.clip == b.clip && a.group == b.group && a.masks == b.masks) {
+        let same_paint = kind(a).is_some() && kind(a) == kind(b);
+        if !(b.joins && plain(a) && plain(b) && same_paint && a.layer == b.layer && a.clip == b.clip && a.group == b.group && a.masks == b.masks) {
             continue;
         }
         let Some(&before) = out.get(at) else { continue };
@@ -1279,8 +1287,8 @@ fn prepare(item: &DisplayItem, view: &Affine, surface: IRect, soft: bool, cut: b
         push(polys, item.fill_rule, shader, run, false);
     }
     if let Some((polys, shader)) = stroke {
-        // A stroke piece with no fill is one paint: its outline joins its neighbours' fills
-        // along their shared edge. A filled shape's stroke is a second paint over its fill.
+        // A stroke piece is a run only with other stroke pieces, in a faded group (see
+        // `joined_runs`). A filled shape's stroke is a second paint over its fill.
         push(polys, FillRule::NonZero, shader, if item.fill.is_none() { run } else { 0 }, true);
     }
     out

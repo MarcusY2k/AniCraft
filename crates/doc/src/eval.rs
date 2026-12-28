@@ -1168,10 +1168,10 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             // would apply it once to the composite instead of to each paint.)
             // Breaking that shape apart again turns it into raw fill and stroke pieces. Their
             // overlap (a stroke's inner half over its fill) must blend as the group did, so
-            // consecutive merged pieces at one fade share one group, the run; the renderer's
-            // joined-fill coverage then adds their shared edges up as the grouped shape drew
-            // them. A lone fill-only or stroke-only drawing object (not merged) is one paint
-            // already and needs no group.
+            // consecutive merged pieces at one fade share one group, the run: the group
+            // composites the stroke over its fill, as the shape did (the renderer does not join
+            // a stroke piece to a fill, see `joined_runs`). A lone fill-only or stroke-only
+            // drawing object (not merged) is one paint already and needs no group.
             let fade = fx.alpha_factor().unwrap_or(1.0);
             let run_piece = s.merge && (lc.next_fade.get() == Some(fade.to_bits()) || (joins && lc.fade_run.get().is_some_and(|(_, bits)| bits == fade.to_bits())));
             let grouped = masks.is_none() && cx.color.add[3] == 0.0 && fade < 1.0 - 1e-4 && (run_piece || (fill.is_some() && stroke.is_some()));
