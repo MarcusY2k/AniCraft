@@ -34,8 +34,9 @@ pub struct Agents {
     /// What agent calls may touch now; `None` while the link doesn't run.
     roots: Option<Arc<Roots>>,
     default_folder: Option<PathBuf>,
-    /// Why the settings file couldn't be used (agents stay out then), shown while the switch lets
-    /// them in.
+    /// Why the settings file couldn't be used (agents stay out then), shown in the status bar:
+    /// a damaged file turns the consent off, so gating the reason on agents being allowed would
+    /// hide exactly the case that needs it.
     settings_problem: Option<String>,
 }
 
@@ -121,11 +122,16 @@ impl Agents {
         if let Some(requests) = update.requests {
             self.channel = Some(ControlChannel::new(requests));
         }
+        // A damaged settings file keeps agents out, so `allowed` is false exactly when there is
+        // a problem to report: note it either way, or the status bar shows no reason. Another
+        // problem the link already reports (a token file, the agent folders) stands.
+        if let Some(problem) = &self.settings_problem
+            && matches!(self.link.status().problem, None | Some(LinkProblem::NotAllowed))
+        {
+            self.link.note(LinkProblem::App(problem.clone()));
+        }
         if !update.changed {
             return;
-        }
-        if let Some(problem) = self.settings_problem.as_ref().filter(|_| allowed) {
-            self.link.note(LinkProblem::App(problem.clone()));
         }
         if self.link.status().port.is_none() {
             self.roots = None;
@@ -181,5 +187,34 @@ impl Agents {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A damaged `agents.json` keeps agents out and the status bar says why: the reason reaches
+    /// the link status (which the status bar shows, filtering only `NotAllowed`) even though
+    /// agents are not allowed, which is the state a damaged file leaves them in.
+    #[test]
+    fn a_damaged_settings_file_reports_its_reason_while_agents_stay_out() {
+        let dir = std::env::temp_dir().join(format!("anicraft-agents-damaged-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(cli_agents::SETTINGS_FILE), "{not the settings").unwrap();
+        let saved = cli_agents::read_saved(&dir);
+        assert!(saved.problem.is_some() && !saved.allows(), "a damaged file keeps agents out: {saved:?}");
+        let ctx = egui::Context::default();
+        let mut agents = Agents::new(Some(dir.clone()), AgentSwitch::fixed(false, false), saved.settings);
+        agents.connect_agents = saved.connect_agents;
+        agents.settings_problem = saved.problem;
+        agents.sync(&ctx);
+        agents.sync(&ctx);
+        assert!(agents.status().port.is_none(), "agents connect through a damaged settings file");
+        let problem = agents.status().problem.as_ref().expect("the status bar has no reason to show");
+        assert!(matches!(problem, LinkProblem::App(_)), "the reason is filtered out of the status bar: {problem:?}");
+        assert!(problem.to_string().contains(cli_agents::SETTINGS_FILE), "the reason does not name the file: {problem}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
