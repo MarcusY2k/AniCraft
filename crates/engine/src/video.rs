@@ -600,11 +600,14 @@ pub fn prepare(req: &Request, job: Option<&Control>) -> Result<Prepared> {
 }
 
 /// A file in the temp folder, removed when dropped.
-struct TempFile(PathBuf, crate::temp_files::Registered);
+struct TempFile {
+    path: PathBuf,
+    _registered: crate::temp_files::Registered,
+}
 
 impl Drop for TempFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -613,23 +616,23 @@ impl Drop for TempFile {
 fn audio(ffmpeg: &OsStr, path: &Path, start: f64, seconds: f64) -> std::result::Result<Sound, String> {
     let path = &crate::access::for_program(path, crate::access::Access::Read).map_err(|e| e.to_string())?;
     let tmp_path = std::env::temp_dir().join(format!("anicraft-video-{}-{}.wav", std::process::id(), crate::vfs::random_suffix()));
-    let tmp = TempFile(tmp_path.clone(), crate::temp_files::register(&tmp_path));
+    let tmp = TempFile { path: tmp_path.clone(), _registered: crate::temp_files::register(&tmp_path) };
     let mut c = command(ffmpeg);
     c.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
     if start > 0.0 {
         c.args(["-ss", &format!("{start:.6}")]);
     }
     c.args(["-t", &format!("{:.6}", seconds.max(0.0))]).arg("-i").arg(path);
-    c.args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", "-f", "wav"]).arg(&tmp.0);
+    c.args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", "-f", "wav"]).arg(&tmp.path);
     let out = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| e.to_string())?;
     if !out.status.success() {
         return Err(tail(&String::from_utf8_lossy(out.stderr.get(..out.stderr.len().min(LOG_BYTES as usize)).unwrap_or(&[]))));
     }
-    let len = std::fs::metadata(&tmp.0).map_err(|e| e.to_string())?.len();
+    let len = std::fs::metadata(&tmp.path).map_err(|e| e.to_string())?.len();
     if len > MAX_AUDIO_BYTES {
         return Err("it is too long to keep".into());
     }
-    let bytes = std::fs::read(&tmp.0).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(&tmp.path).map_err(|e| e.to_string())?;
     Sound::from_data(SoundId(0), "", bytes).map_err(|e| e.to_string())
 }
 

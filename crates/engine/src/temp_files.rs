@@ -6,15 +6,23 @@
 //! temporary file, but a signal (Ctrl-C in the CLI) ends the process before any of them run,
 //! and the hidden file stayed. So an export registers its temporary file here for as long as
 //! it exists, and the CLI's signal handler calls [`cleanup_registered`] before it exits.
+//! The encoder writing the file is registered too: a signal sent to the CLI alone does not
+//! reach it, and a surviving encoder could create the file again after the sweep.
 //! The shell registers too and has no handler: its publish cancel already removes the file,
 //! and the registry is empty again once an export ends either way.
 
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
-fn registry() -> &'static Mutex<Vec<PathBuf>> {
-    static REGISTRY: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
-    REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
+#[derive(Default)]
+struct Registry {
+    paths: Vec<PathBuf>,
+    children: Vec<u32>,
+}
+
+fn registry() -> &'static Mutex<Registry> {
+    static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
+    REGISTRY.get_or_init(|| Mutex::new(Registry::default()))
 }
 
 /// A registered temporary file: registered while the guard lives, which is while the file
@@ -24,36 +32,86 @@ pub struct Registered(PathBuf);
 
 /// Registers `path` for removal if the process is interrupted.
 pub fn register(path: &Path) -> Registered {
-    if let Ok(mut paths) = registry().lock() {
-        paths.push(path.to_path_buf());
+    if let Ok(mut registry) = registry().lock() {
+        registry.paths.push(path.to_path_buf());
     }
     Registered(path.to_path_buf())
 }
 
 impl Drop for Registered {
     fn drop(&mut self) {
-        if let Ok(mut paths) = registry().lock()
-            && let Some(i) = paths.iter().position(|p| p == &self.0)
+        if let Ok(mut registry) = registry().lock()
+            && let Some(i) = registry.paths.iter().position(|p| p == &self.0)
         {
-            paths.remove(i);
+            registry.paths.remove(i);
         }
     }
 }
 
-/// Removes every registered temporary file. Called from the CLI's signal handler, after
-/// which the process exits: the encoder writing the file is interrupted with it, but on
-/// Windows it may hold the file open a moment longer, so removal is retried briefly.
-pub fn cleanup_registered() {
-    let paths = registry().lock().map(|mut paths| std::mem::take(&mut *paths)).unwrap_or_default();
-    cleanup(&paths);
+/// A registered encoder process: registered while the guard lives, which is while it runs.
+pub struct RegisteredChild(u32);
+
+/// Registers the encoder process `pid` to be stopped if this process is interrupted, so it
+/// cannot write its temporary file after the sweep has removed it.
+pub fn register_child(pid: u32) -> RegisteredChild {
+    if let Ok(mut registry) = registry().lock() {
+        registry.children.push(pid);
+    }
+    RegisteredChild(pid)
 }
 
-fn cleanup(paths: &[PathBuf]) {
+impl Drop for RegisteredChild {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = registry().lock()
+            && let Some(i) = registry.children.iter().position(|pid| *pid == self.0)
+        {
+            registry.children.remove(i);
+        }
+    }
+}
+
+/// Stops an encoder process. Best effort: it may already be gone.
+fn stop_child(pid: u32) {
+    #[cfg(unix)]
+    let _ = std::process::Command::new("kill").args(["-TERM", &pid.to_string()]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    #[cfg(windows)]
+    let _ = std::process::Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).status();
+    #[cfg(not(any(unix, windows)))]
+    let _ = pid;
+}
+
+/// Removes the files in `paths` that can be removed, keeping the ones that cannot yet.
+fn remove(paths: &mut Vec<PathBuf>) {
+    paths.retain(|path| std::fs::remove_file(path).is_err() && path.exists());
+}
+
+/// Stops every registered encoder and removes every registered temporary file. Called from
+/// the CLI's signal handler, after which the process exits. The sweep repeats briefly:
+/// an encoder that was still starting may register or create its file after the first
+/// pass, and on Windows it may hold the file open a moment after being stopped.
+pub fn cleanup_registered() {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-    let mut left: Vec<&PathBuf> = paths.iter().collect();
+    let mut pending: Vec<PathBuf> = Vec::new();
+    let mut stopped_a_child = false;
     loop {
-        left.retain(|path| std::fs::remove_file(path).is_err() && path.exists());
-        if left.is_empty() || std::time::Instant::now() >= deadline {
+        let (paths, children) = registry().lock().map(|mut registry| (std::mem::take(&mut registry.paths), std::mem::take(&mut registry.children))).unwrap_or_default();
+        pending.extend(paths);
+        for pid in children {
+            stop_child(pid);
+            stopped_a_child = true;
+        }
+        remove(&mut pending);
+        let registry_empty = registry().lock().map(|registry| registry.paths.is_empty() && registry.children.is_empty()).unwrap_or(true);
+        if pending.is_empty() && registry_empty {
+            if !stopped_a_child {
+                return;
+            }
+            // A stopped encoder may still be on its way out: settle, then sweep again.
+            stopped_a_child = false;
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            continue;
+        }
+        if std::time::Instant::now() >= deadline {
             return;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
@@ -72,19 +130,32 @@ mod tests {
     fn a_registered_file_is_listed_until_its_guard_drops() {
         let path = temp("guard");
         let guard = register(&path);
-        assert!(registry().lock().unwrap().contains(&path));
+        assert!(registry().lock().unwrap().paths.contains(&path));
         drop(guard);
-        assert!(!registry().lock().unwrap().contains(&path));
+        assert!(!registry().lock().unwrap().paths.contains(&path));
     }
 
     #[test]
-    fn cleanup_removes_the_files_it_is_given_and_leaves_the_rest() {
+    fn remove_takes_the_files_it_is_given_and_leaves_the_rest() {
         let (gone, kept) = (temp("gone"), temp("kept"));
         std::fs::write(&gone, b"x").unwrap();
         std::fs::write(&kept, b"x").unwrap();
-        cleanup(std::slice::from_ref(&gone));
-        assert!(!gone.exists());
+        let mut paths = vec![gone.clone()];
+        remove(&mut paths);
+        assert!(paths.is_empty() && !gone.exists());
         assert!(kept.exists());
         let _ = std::fs::remove_file(kept);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_a_child_ends_it() {
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        stop_child(child.id());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(child.try_wait().unwrap().is_some(), "the child kept running");
     }
 }

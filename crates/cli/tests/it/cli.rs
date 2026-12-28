@@ -331,7 +331,7 @@ fn ctrl_c_during_a_video_export_removes_the_temporary_file() {
     let ffmpeg = dir.join("fake-ffmpeg");
     std::fs::write(
         &ffmpeg,
-        "#!/bin/sh\nfor last; do :; done\necho partial > \"$last\"\necho $$ > \"$ANICRAFT_TEST_MARKER\"\nsleep 60\n",
+        "#!/bin/sh\nfor last; do :; done\necho partial > \"$last\"\necho $$ > \"$ANICRAFT_TEST_MARKER\"\nexec sleep 60\n",
     )
     .unwrap();
     std::fs::set_permissions(&ffmpeg, std::fs::Permissions::from_mode(0o755)).unwrap();

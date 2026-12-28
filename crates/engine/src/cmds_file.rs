@@ -932,7 +932,7 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     }
     match &track {
         Some(t) => {
-            args.extend(["-i".as_ref(), t.0.as_os_str()]);
+            args.extend(["-i".as_ref(), t.path.as_os_str()]);
             args.extend(["-map", "0:v", "-map", "1:a"].map(std::ffi::OsStr::new));
         }
         None => args.push("-an".as_ref()),
@@ -956,6 +956,9 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
             "AniCraft makes video with ffmpeg, which could not be started ({e}). Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it. See the guide: Exporting and Publish › Video › Setting up ffmpeg."
         ))
     })?;
+    // The encoder stops with us if the process is interrupted, so it cannot recreate
+    // the temporary file after the sweep removes it (#1097).
+    let _encoder_registered = crate::temp_files::register_child(child.id());
     // Read ffmpeg's messages as they come, so a full pipe never stalls it.
     let mut err_pipe = child.stderr.take();
     let messages = std::thread::spawn(move || {
