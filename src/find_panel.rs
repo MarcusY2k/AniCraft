@@ -278,7 +278,7 @@ fn query_rows(app: &mut App, ui: &mut egui::Ui) -> bool {
                 enter |= r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
             row(ui, tr!("Replace with"), &mut |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut app.find.with).desired_width(w).hint_text(if app.find.opts.regex { tr!("$1 puts back a group") } else { tr!("Replacement text") })).set_name(tr!("Replace with"));
+                let r = ui.add(egui::TextEdit::singleline(&mut app.find.with).desired_width(w).hint_text(if app.find.opts.regex { tr!("$1 puts back a group") } else { tr!("Replacement text") })).named(tr!("Replace with"));
                 app.find.in_field |= r.has_focus();
             });
         }
