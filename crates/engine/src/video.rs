@@ -1,7 +1,7 @@
 //! Video through the user's own ffmpeg (ADR 0116).
 //!
-//! AniCraft holds no video codec. Every picture and sound of a video comes out of an ffmpeg the
-//! user installed, run as a separate program with an argument list (never a shell), found as
+//! AniCraft holds no video decoder. Every picture and sound of an imported video comes out of an
+//! ffmpeg the user installed, run as a separate program with an argument list (never a shell), found as
 //! Export Video finds it. ffmpeg writes uncompressed pictures (binary PPM, which says its own
 //! size) to a pipe; this module reads them with every size checked, so a broken or hostile
 //! program on the other end gives an error, never a crash or an unbounded allocation.
@@ -91,7 +91,7 @@ pub(crate) fn encoding_params(p: &serde_json::Value, base: VideoEncoding) -> Res
 /// passed [`VideoEncoding::problem`] for `container`. Every value is a checked number or a
 /// fixed name, never text from the caller (#122).
 pub(crate) fn encoder_args(container: VideoContainer, e: &VideoEncoding) -> Vec<String> {
-    let crf = e.crf.unwrap_or(container.default_crf()).to_string();
+    let crf = e.crf.unwrap_or(container.ffmpeg_crf()).to_string();
     let mut a: Vec<String> = vec!["-pix_fmt".into(), e.pixel_format.unwrap_or_default().key().into()];
     match container {
         VideoContainer::WebM => {
@@ -111,7 +111,9 @@ pub(crate) fn encoder_args(container: VideoContainer, e: &VideoEncoding) -> Vec<
             if let Some(profile) = e.h264_profile {
                 a.extend(["-profile:v".to_string(), profile.key().to_string()]);
             }
-            a.extend(["-movflags", "+faststart"].map(String::from));
+            // BT.709, limited range, tagged (ADR 0149); the filter converts.
+            a.extend(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"].map(String::from));
+            a.extend(["-movflags", "+faststart+write_colr"].map(String::from));
         }
     }
     if let Some(k) = e.keyframe_interval {
@@ -600,11 +602,14 @@ pub fn prepare(req: &Request, job: Option<&Control>) -> Result<Prepared> {
 }
 
 /// A file in the temp folder, removed when dropped.
-struct TempFile(PathBuf);
+struct TempFile {
+    path: PathBuf,
+    _registered: crate::temp_files::Registered,
+}
 
 impl Drop for TempFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_file(&self.path);
     }
 }
 
@@ -612,23 +617,42 @@ impl Drop for TempFile {
 /// ffmpeg writes it as a 44.1 kHz stereo 16-bit WAV, which AniCraft's own reader takes.
 fn audio(ffmpeg: &OsStr, path: &Path, start: f64, seconds: f64) -> std::result::Result<Sound, String> {
     let path = &crate::access::for_program(path, crate::access::Access::Read).map_err(|e| e.to_string())?;
-    let tmp = TempFile(std::env::temp_dir().join(format!("anicraft-video-{}-{}.wav", std::process::id(), crate::vfs::random_suffix())));
+    let tmp_path = std::env::temp_dir().join(format!("anicraft-video-{}-{}.wav", std::process::id(), crate::vfs::random_suffix()));
+    let tmp = TempFile { path: tmp_path.clone(), _registered: crate::temp_files::register(&tmp_path) };
     let mut c = command(ffmpeg);
     c.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
     if start > 0.0 {
         c.args(["-ss", &format!("{start:.6}")]);
     }
     c.args(["-t", &format!("{:.6}", seconds.max(0.0))]).arg("-i").arg(path);
-    c.args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", "-f", "wav"]).arg(&tmp.0);
-    let out = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).output().map_err(|e| e.to_string())?;
-    if !out.status.success() {
-        return Err(tail(&String::from_utf8_lossy(out.stderr.get(..out.stderr.len().min(LOG_BYTES as usize)).unwrap_or(&[]))));
+    c.args(["-map", "0:a:0", "-vn", "-sn", "-dn", "-ac", "2", "-ar", "44100", "-c:a", "pcm_s16le", "-f", "wav"]).arg(&tmp.path);
+    let starting = crate::temp_files::starting();
+    if crate::temp_files::interrupted() {
+        return Err("interrupted".into());
     }
-    let len = std::fs::metadata(&tmp.0).map_err(|e| e.to_string())?.len();
+    let mut child = c.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| e.to_string())?;
+    // Registered like an export encoder (#1097): a signal sent to this process alone
+    // must not leave ffmpeg to write the WAV after the sweep.
+    let encoder_registered = crate::temp_files::register_child(child.id());
+    drop(starting);
+    let mut err_pipe = child.stderr.take();
+    let messages = std::thread::spawn(move || {
+        let mut text = Vec::new();
+        if let Some(e) = err_pipe.as_mut() {
+            let _ = std::io::Read::read_to_end(e, &mut text);
+        }
+        text
+    });
+    let status = encoder_registered.wait(&mut child).map_err(|e| e.to_string())?;
+    let stderr = messages.join().unwrap_or_default();
+    if !status.success() {
+        return Err(tail(&String::from_utf8_lossy(stderr.get(..stderr.len().min(LOG_BYTES as usize)).unwrap_or(&[]))));
+    }
+    let len = std::fs::metadata(&tmp.path).map_err(|e| e.to_string())?.len();
     if len > MAX_AUDIO_BYTES {
         return Err("it is too long to keep".into());
     }
-    let bytes = std::fs::read(&tmp.0).map_err(|e| e.to_string())?;
+    let bytes = std::fs::read(&tmp.path).map_err(|e| e.to_string())?;
     Sound::from_data(SoundId(0), "", bytes).map_err(|e| e.to_string())
 }
 

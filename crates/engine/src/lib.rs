@@ -75,9 +75,12 @@ pub mod find;
 pub mod format;
 pub mod history;
 mod merge;
+#[cfg(not(target_arch = "wasm32"))]
+mod mp4;
 pub mod multi;
 pub mod onion;
 pub mod recovery;
+pub mod temp_files;
 pub mod render_service;
 pub mod selection;
 pub mod snap;
@@ -1566,6 +1569,10 @@ mod frame_ops_tests;
 mod tests_audio_keys;
 #[cfg(test)]
 mod video_tests;
+// The encoders are left out of the web build (ADR 0149).
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod mp4_tests;
 #[cfg(test)]
 mod hint_tests;
 #[cfg(test)]
