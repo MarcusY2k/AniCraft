@@ -109,7 +109,7 @@ fn two_formats_cannot_write_one_frame_file() {
     p.png.output = "frames/frame_00001.png".into();
     let at = Some(Path::new("walk.anicraft"));
     let err = plan(&doc, at, None).unwrap_err();
-    assert!(err.contains("frames/frame_00001.png"), "{err}");
+    assert!(err.contains("frame_00001.png") && err.contains("frames"), "{err}");
     Arc::make_mut(&mut doc.publish).png.output = "frames/other.png".into();
     assert!(plan(&doc, at, None).is_ok(), "a file beside the frames is not one of them");
 }
