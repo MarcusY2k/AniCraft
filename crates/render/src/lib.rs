@@ -179,8 +179,8 @@ fn render_cut(dl: &DisplayList, view: &View, cut: bool) -> Result<(Pixmap, Rende
             if op.masks.is_some() { mask_ops.push(op) } else { ops.push(op) }
         }
     }
-    let mut ops = unite_stroke_pieces(ops);
-    let clips = Clips::new(&dl.clip_parents, &dl.clip_modes, unite_stroke_pieces(mask_ops));
+    let mut ops = unite_stroke_pieces(ops, &dl.groups);
+    let clips = Clips::new(&dl.clip_parents, &dl.clip_modes, unite_stroke_pieces(mask_ops, &dl.groups));
     // A clipped op can only touch its clip's area; an op whose clip is empty draws nothing.
     ops.retain_mut(|op| {
         let Some(c) = op.clip else { return true };
@@ -440,8 +440,8 @@ pub fn prepare_scene(dl: &DisplayList, view: &View) -> Result<(Scene, RenderStat
         }
     }
     // The same clips, bounds and culling of clipped fills as `render`.
-    let mut ops = unite_stroke_pieces(ops);
-    let clips = Clips::new(&dl.clip_parents, &dl.clip_modes, unite_stroke_pieces(mask_ops));
+    let mut ops = unite_stroke_pieces(ops, &dl.groups);
+    let clips = Clips::new(&dl.clip_parents, &dl.clip_modes, unite_stroke_pieces(mask_ops, &dl.groups));
     ops.retain_mut(|op| {
         let Some(c) = op.clip else { return true };
         op.bounds = op.bounds.intersect(&clips.bounds(c));
@@ -776,11 +776,11 @@ fn drop_lone_runs(ops: &mut [Prepared]) {
 /// (with the group's alpha, visibly darker along the corner). Only consecutive ops of one solid
 /// colour are united, so the order of drawing is kept, and a stroke piece that touches nothing
 /// it overlaps stays as it is. The GPU scene is built by the same function, so the two agree.
-fn unite_stroke_pieces(ops: Vec<Prepared>) -> Vec<Prepared> {
+fn unite_stroke_pieces(ops: Vec<Prepared>, groups: &[anicraft_doc::Group]) -> Vec<Prepared> {
     let mut out: Vec<(Prepared, bool)> = Vec::with_capacity(ops.len());
     for op in ops {
         match out.last_mut() {
-            Some((last, united)) if same_paint_overlap(last, &op) => {
+            Some((last, united)) if same_paint_overlap(last, &op, groups) => {
                 last.polys.extend(op.polys);
                 last.bounds = last.bounds.union(&op.bounds);
                 *united = true;
@@ -800,10 +800,10 @@ fn unite_stroke_pieces(ops: Vec<Prepared>) -> Vec<Prepared> {
 
 /// Whether `b` is the same paint as `a` in the same run, and overlaps it, with one of them a
 /// stroke ([`unite_stroke_pieces`]).
-fn same_paint_overlap(a: &Prepared, b: &Prepared) -> bool {
+fn same_paint_overlap(a: &Prepared, b: &Prepared, groups: &[anicraft_doc::Group]) -> bool {
     let solid = a.shader.is_solid();
     a.run != 0
-        && a.group.is_some()
+        && a.group.and_then(|g| groups.get(g as usize)).is_some_and(|g| g.alpha < 1.0 - 1e-4)
         && a.run == b.run
         && (a.stroke || b.stroke)
         && a.clip == b.clip
