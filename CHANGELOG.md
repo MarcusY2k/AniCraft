@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+* **Exports and publishing protect the files they would replace.** An export never replaces
+  the document it was made from, even when you confirm, and a hard link to that document
+  counts as the document too (except on Windows, where AniCraft can't tell hard links apart).
+  A PNG or SVG sequence asks before it replaces a frame, by the frame's name, also where its
+  folder can't be listed, and asks about no other file in the folder. Publish lists and asks
+  about each frame file it writes, so a frame another program put there isn't replaced
+  without asking, and two formats can't write the same frame. A sprite sheet's image must be
+  a `.png` file, with its frame map beside it as `.json`, and the two can't be one file.
 * **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
   assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
   H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports

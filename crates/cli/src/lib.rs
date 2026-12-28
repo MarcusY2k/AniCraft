@@ -193,9 +193,10 @@ fn zero_based(frame: u32) -> u32 {
     frame.saturating_sub(1)
 }
 
-/// Whether two paths name the same existing file, through links and `.` and `..`.
+/// Whether two paths name the same existing file: through links, `.` and `..`, and (on Unix)
+/// hard links too, as the engine's export guard sees them.
 fn same_file(a: &Path, b: &Path) -> bool {
-    matches!((std::fs::canonicalize(a), std::fs::canonicalize(b)), (Ok(a), Ok(b)) if a == b)
+    anicraft_engine::vfs::same_file(a, b)
 }
 
 /// RFC-0018 rule 1.6: an export never replaces the document it was made from.

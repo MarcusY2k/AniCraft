@@ -134,6 +134,29 @@ fn commands_read_and_write_inside_the_roots_only() {
     session.execute("file.save", &json!({})).unwrap();
 }
 
+/// A sequence export asks before it replaces a frame, though the folder can't be listed from
+/// the read root (the write root only): by the frame's name, and only the frames it writes.
+#[test]
+fn a_sequence_asks_about_its_frames_by_name_where_the_folder_cannot_be_listed() {
+    let (s, roots) = scratch("frames");
+    let (out, frame) = (s.0.join("out"), s.0.join("out").join("frame_00001.png"));
+    let mut session = Session::new(anicraft_doc::sample::demo());
+    let _g = access::confine(roots);
+    std::fs::write(&frame, b"mine").unwrap();
+    let e = session.execute("file.export_png_sequence", &json!({"dir": text(&out), "from": 0, "to": 0, "scale": 0.1})).unwrap_err();
+    assert!(matches!(e, crate::EngineError::NeedsConfirmation(_)), "{e}");
+    assert_eq!(std::fs::read(&frame).unwrap(), b"mine", "not replaced without confirmation");
+    // A frame of the movie that this range doesn't write is no reason to ask.
+    std::fs::remove_file(&frame).unwrap();
+    std::fs::write(out.join("frame_00009.png"), b"theirs").unwrap();
+    session.execute("file.export_png_sequence", &json!({"dir": text(&out), "from": 0, "to": 0, "scale": 0.1})).unwrap();
+    assert_eq!(std::fs::read(out.join("frame_00009.png")).unwrap(), b"theirs");
+    // With confirmation, the frame is replaced.
+    std::fs::write(&frame, b"mine").unwrap();
+    session.execute("file.export_png_sequence", &json!({"dir": text(&out), "from": 0, "to": 0, "scale": 0.1, "confirm": true})).unwrap();
+    assert_ne!(std::fs::read(&frame).unwrap(), b"mine");
+}
+
 /// The command fuzz with roots set: every command, every file parameter aimed outside the
 /// roots (and then inside them), must neither panic nor touch or reveal a file outside.
 #[test]

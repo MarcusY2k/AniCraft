@@ -3,10 +3,11 @@
 //! The rules live in the engine so every front end (desktop, CLI, agents) is equally safe:
 //! irreversible actions are refused unless the params carry `"confirm": true`.
 
-use crate::Session;
+use crate::params::opt_u32;
+use crate::{EngineError, Result, Session};
 use anicraft_doc::{Keyframe, Layer, LayerId};
 use serde_json::Value;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// A confirmation the user must give before a command runs.
 #[derive(Clone, Debug, PartialEq)]
@@ -83,6 +84,48 @@ fn camera_removal(_: &Session, l: &Layer) -> Option<Confirmation> {
         action: "Remove Camera".into(),
         irreversible: false,
     })
+}
+
+/// The files command `id` with `p` writes as an export or a publish, each at the name the command
+/// would write it: a sequence's frames, a sprite sheet's image and its frame map, what Publish
+/// plans (formats that are off or can't run here write nothing). Empty for any other command,
+/// and for params the command refuses, which the command itself reports. Errors only for a
+/// sprite sheet whose image isn't a PNG: it is refused before anything asks or writes.
+pub(crate) fn destinations(s: &Session, id: &str, p: &Value) -> Result<Vec<PathBuf>> {
+    let text = |k: &str| p.get(k).and_then(Value::as_str).map(PathBuf::from);
+    Ok(match id {
+        "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_audio" | "file.export_plugin" => text("path").into_iter().collect(),
+        "file.export_sprite_sheet" => match p.get("path").and_then(Value::as_str) {
+            Some(path) => crate::cmds_file::sprite_sheet_files(path)?.to_vec(),
+            None => Vec::new(),
+        },
+        "file.export_png_sequence" | "file.export_svg_sequence" => match (text("dir"), opt_u32(p, "from"), opt_u32(p, "to")) {
+            (Some(dir), Ok(from), Ok(to)) => {
+                let ext = if id == "file.export_svg_sequence" { "svg" } else { "png" };
+                crate::cmds_file::sequence_files(&dir, ext, s.doc.frame_count(), from, to)
+            }
+            _ => Vec::new(),
+        },
+        "file.publish" => crate::publish::planned(s, p).map(|steps| steps.iter().filter(|st| st.skip.is_none()).flat_map(|st| st.files.iter().cloned()).collect()).unwrap_or_default(),
+        _ => Vec::new(),
+    })
+}
+
+/// Refuses an export or publish that would write the document it was made from, even with
+/// `confirm`: an export never replaces its own document (the desktop, the CLI, agents and
+/// Publish alike). Also checks a sprite sheet's destination before anything asks or writes.
+pub(crate) fn document_guard(s: &Session, id: &str, p: &Value) -> Result<()> {
+    let files = destinations(s, id, p)?;
+    let Some(doc) = s.path.as_deref() else { return Ok(()) };
+    let doc_keys = crate::vfs::identity_keys(doc);
+    match files.iter().find(|f| f.to_string_lossy().to_lowercase() == doc.to_string_lossy().to_lowercase() || crate::vfs::identity_keys(f).iter().any(|k| doc_keys.contains(k))) {
+        Some(f) => Err(EngineError::State(format!(
+            "{} is the document this comes from ({}): an export never replaces the document it was made from, even with confirm. Choose another file name.",
+            f.display(),
+            doc_name(s)
+        ))),
+        None => Ok(()),
+    }
 }
 
 /// The confirmation `id` with `p` needs right now, if any.
@@ -235,18 +278,14 @@ pub fn confirmation(s: &Session, id: &str, p: &Value) -> Option<Confirmation> {
         }
         "file.export_sprite_sheet" => {
             // The sheet and its frame map: either one already there is replaced.
-            let path = Path::new(p.get("path").and_then(Value::as_str)?);
-            let json = path.with_extension("json");
-            [path, json.as_path()].into_iter().find(|f| crate::vfs::exists(f)).map(|f| overwrite(f, "Exporting"))
+            destinations(s, id, p).ok()?.into_iter().find(|f| crate::vfs::exists(f)).map(|f| overwrite(&f, "Exporting"))
         }
         "file.export_png_sequence" | "file.export_svg_sequence" => {
+            // Asks when a frame it would write is already there, by its exact name: the folder
+            // is not listed, so frames it would not write (or cannot see) are left alone.
             let dir = Path::new(p.get("dir").and_then(Value::as_str)?);
-            let ext = if id == "file.export_svg_sequence" { ".svg" } else { ".png" };
-            let has_frames = crate::vfs::list(dir, 10_000).iter().any(|e| {
-                let n = e.file_name().map(|n| n.to_string_lossy()).unwrap_or_default();
-                n.starts_with("frame_") && n.ends_with(ext)
-            });
-            has_frames.then(|| Confirmation {
+            let there = destinations(s, id, p).ok()?.iter().any(|f| crate::vfs::probe_exists(f) != Some(false));
+            there.then(|| Confirmation {
                 title: "Replace exported frames?".into(),
                 message: format!("{} already contains exported frames. Matching files will be replaced; this cannot be undone.", dir.display()),
                 action: "Replace".into(),

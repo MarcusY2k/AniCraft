@@ -298,6 +298,68 @@ pub fn exists(path: &Path) -> bool {
     mem(|m| m.is_file(path) || m.is_dir(path)).unwrap_or_else(|| path.exists())
 }
 
+/// Whether something is at `path`, without listing or reading it: `Some(true)` when there is
+/// (a dangling link is an entry too), `Some(false)` when nothing is, and `None` when that can't
+/// be told (automation may not probe the path, or the file system failed).
+pub fn probe_exists(path: &Path) -> Option<bool> {
+    if !crate::access::permitted(path, Access::Probe) {
+        return None;
+    }
+    if let Some(there) = mem(|m| m.is_file(path) || m.is_dir(path)) {
+        return Some(there);
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Whether `a` and `b` name the same existing file: the same canonical path (links, `.` and
+/// `..`, and case on the case-insensitive file systems of Windows and macOS), or, on Unix, one
+/// file under two names (a hard link). Windows has no file identity without `unsafe`, so there
+/// only the canonical path counts. A path automation may not probe is never the same as
+/// another. In memory: the same normalized name, and a file.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let (a, b) = (identity_keys(a), identity_keys(b));
+    a.iter().any(|k| b.contains(k))
+}
+
+/// One way of naming the file at a path, for telling whether two paths are one file
+/// ([`same_file`]): its canonical path, and on Unix its device and inode, so a hard link's
+/// other name matches too. A set of these tells many destinations apart without asking the
+/// file system about every pair (a sequence's frames against Publish's other formats).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum IdentityKey {
+    Canonical(PathBuf),
+    #[cfg(unix)]
+    Inode(u64, u64),
+    Memory(PathBuf),
+}
+
+/// The identity keys of the existing file at `path`: none when there is no such file, or
+/// automation may not probe the path.
+pub(crate) fn identity_keys(path: &Path) -> Vec<IdentityKey> {
+    if !crate::access::permitted(path, Access::Probe) {
+        return Vec::new();
+    }
+    if let Some(k) = mem(|m| m.is_file(path).then(|| key(path).ok()).flatten()) {
+        return k.map(IdentityKey::Memory).into_iter().collect();
+    }
+    let mut keys = Vec::new();
+    if let Ok(c) = std::fs::canonicalize(path) {
+        keys.push(IdentityKey::Canonical(c));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(m) = std::fs::metadata(path) {
+            keys.push(IdentityKey::Inode(m.dev(), m.ino()));
+        }
+    }
+    keys
+}
+
 pub fn is_file(path: &Path) -> bool {
     if check(path, Access::Probe).is_err() {
         return false;
@@ -514,5 +576,47 @@ mod tests {
         .join()
         .unwrap();
         assert!(!in_memory(), "other threads keep the disk");
+    }
+
+    #[test]
+    fn a_file_is_the_same_as_its_other_spellings_and_probes_say_what_is_there() {
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-same-{}-{}", std::process::id(), random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, c) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        assert!(same_file(&a, &dir.join(".").join("a.txt")), "the same path spelled another way");
+        assert!(!same_file(&a, &b) && !same_file(&a, &c), "other files, and a missing one, are not the same");
+        assert_eq!((probe_exists(&a), probe_exists(&c)), (Some(true), Some(false)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_hard_link_is_the_same_file_and_a_dangling_link_is_an_entry() {
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-link-{}-{}", std::process::id(), random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, c) = (dir.join("a.txt"), dir.join("c.txt"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::hard_link(&a, &c).unwrap();
+        assert!(same_file(&a, &c), "one file under two names");
+        let dangling = dir.join("dangling");
+        std::os::unix::fs::symlink(dir.join("nowhere"), &dangling).unwrap();
+        assert_eq!(probe_exists(&dangling), Some(true), "a link to nothing is still an entry");
+        assert!(!same_file(&a, &dangling));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn in_memory_files_are_the_same_by_their_normalized_name() {
+        std::thread::spawn(|| {
+            use_memory();
+            put(Path::new("in/walk.anicraft"), b"{}".to_vec()).unwrap();
+            assert!(same_file(Path::new("in/walk.anicraft"), Path::new("in/./walk.anicraft")));
+            assert!(!same_file(Path::new("in/walk.anicraft"), Path::new("in/walk.png")));
+            assert_eq!((probe_exists(Path::new("in")), probe_exists(Path::new("nope"))), (Some(true), Some(false)));
+        })
+        .join()
+        .unwrap();
     }
 }
