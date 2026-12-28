@@ -1099,6 +1099,13 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
     if !cx.work.visit(el) {
         return;
     }
+    // Anything that is not a raw shape ends the run of merged shapes before it, whether or not
+    // it emits items: a hidden or empty instance adds none, so the length check alone would let
+    // the next raw shape join the one before it across it. This runs before the early returns
+    // below for the same reason.
+    if !matches!(&el.kind, ElementKind::Shape(s) if s.merge) {
+        lc.merged.set(usize::MAX);
+    }
     let LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: _ } = *lc;
     // In the player, a symbol instance has its own path, and maybe properties a script set.
     let child = match (&el.kind, play) {

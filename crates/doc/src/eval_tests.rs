@@ -1281,6 +1281,37 @@ fn shapes_of_one_merged_drawing_join_the_one_before() {
     assert_eq!(joins, [(6, false), (7, true), (1, false), (2, true), (3, false), (4, false), (5, true)]);
 }
 
+#[test]
+fn a_symbol_instance_that_draws_nothing_still_ends_a_merged_run() {
+    // A raw fill, then an instance that emits no items (an empty symbol, as a hidden one is), then
+    // a raw shape: the shape must not join the fill across the instance. A visible instance between
+    // them (its items change the length) already breaks the run, and does here too.
+    let raw = |id| {
+        let mut e = shape_el(id, 0.0);
+        if let ElementKind::Shape(s) = &mut e.kind {
+            s.merge = true;
+        }
+        e
+    };
+    let instance = |id, sid| Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color: ColorEffect::default(), kind: ElementKind::Symbol { symbol: sid, loop_mode: Default::default(), first_frame: 0, blend: Default::default(), filters: Vec::new(), events: Vec::new(), pivot: None } };
+    // The library: an empty symbol (70) and one that draws a shape (73).
+    let mut drawn = Timeline::default();
+    let mut inner = Layer::new(LayerId(71), "inner");
+    push(&mut inner, 0, shape_el(72, 0.0));
+    drawn.layers.push(Arc::new(inner));
+    let library = [(70, Timeline::default()), (73, drawn)].map(|(id, timeline)| Arc::new(Symbol { id: SymbolId(id), name: String::new(), kind: SymbolKind::Graphic, linkage: None, scale_grid_kept: None, scale_grid: None, timeline }));
+    // Whether the raw shape after the instance (id 3) joins the raw fill before it (id 1).
+    let joins_across = |symbol: u64| {
+        let mut d = Document { library: library.to_vec(), ..Document::default() };
+        for e in [raw(1), instance(2, SymbolId(symbol)), raw(3)] {
+            push(layer0(&mut d), 0, e);
+        }
+        evaluate(&d, 0).items.iter().find(|i| i.element.0 == 3).is_some_and(|i| i.joins)
+    };
+    assert!(!joins_across(70), "a symbol instance that draws nothing ends the run");
+    assert!(!joins_across(73), "a symbol instance that draws something ends the run");
+}
+
 /// A filled, stroked shape at `alpha`, the artwork the fade-group tests draw.
 fn faded_object(id: u64, color: ColorEffect) -> Element {
     let shape = Shape::filled(Path::rect(0.0, 0.0, 10.0, 10.0), Paint::Solid(Rgba::BLACK)).with_stroke(Rgba::BLACK, 2.0);
