@@ -958,7 +958,7 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     })?;
     // The encoder stops with us if the process is interrupted, so it cannot recreate
     // the temporary file after the sweep removes it (#1097).
-    let _encoder_registered = crate::temp_files::register_child(child.id());
+    let encoder_registered = crate::temp_files::register_child(child.id());
     // Read ffmpeg's messages as they come, so a full pipe never stalls it.
     let mut err_pipe = child.stderr.take();
     let messages = std::thread::spawn(move || {
@@ -999,12 +999,20 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
         // Cancelled while publishing: ffmpeg stops, and its unfinished temp file goes.
         let _ = child.kill();
     }
-    let status = match child.wait() {
-        Ok(st) => st,
+    // Through the guard, so the interruption sweep can never signal this encoder's
+    // process number after it has been reaped (#1097).
+    let waited = encoder_registered.wait(|| match child.wait() {
+        Ok(st) => Ok(st),
         Err(e) => {
             if child.kill().is_ok() {
                 let _ = child.wait();
             }
+            Err(e)
+        }
+    });
+    let status = match waited {
+        Ok(st) => st,
+        Err(e) => {
             let _ = crate::vfs::remove_file(&tmp);
             return Err(e.into());
         }

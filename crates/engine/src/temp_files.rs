@@ -12,12 +12,22 @@
 //! and the registry is empty again once an export ends either way.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Default)]
 struct Registry {
     paths: Vec<PathBuf>,
-    children: Vec<u32>,
+    children: Vec<ChildEntry>,
+}
+
+/// A registered encoder: its process id, and whether it has been reaped. The sweep
+/// signals the id only while holding the reaped flag's lock, and the export holds that
+/// lock across its wait, so the sweep can never signal an id whose encoder has been
+/// reaped and whose number the system may have handed to another process.
+#[derive(Clone)]
+struct ChildEntry {
+    pid: u32,
+    reaped: Arc<Mutex<bool>>,
 }
 
 fn registry() -> &'static Mutex<Registry> {
@@ -56,21 +66,42 @@ impl Drop for Registered {
 }
 
 /// A registered encoder process: registered while the guard lives, which is while it runs.
-pub struct RegisteredChild(u32);
+pub struct RegisteredChild {
+    pid: u32,
+    registry: &'static Mutex<Registry>,
+    reaped: Arc<Mutex<bool>>,
+}
 
 /// Registers the encoder process `pid` to be stopped if this process is interrupted, so it
 /// cannot write its temporary file after the sweep has removed it.
 pub fn register_child(pid: u32) -> RegisteredChild {
-    if let Ok(mut registry) = registry().lock() {
-        registry.children.push(pid);
+    register_child_in(registry(), pid)
+}
+
+fn register_child_in(registry: &'static Mutex<Registry>, pid: u32) -> RegisteredChild {
+    let reaped = Arc::new(Mutex::new(false));
+    if let Ok(mut registry) = registry.lock() {
+        registry.children.push(ChildEntry { pid, reaped: Arc::clone(&reaped) });
     }
-    RegisteredChild(pid)
+    RegisteredChild { pid, registry, reaped }
+}
+
+impl RegisteredChild {
+    /// Waits for the encoder through `wait`, marking it reaped before the sweep can
+    /// signal its process id again. The sweep, meeting the wait in progress, leaves the
+    /// encoder to finish on its own: its input is already closed by then.
+    pub fn wait<T>(&self, wait: impl FnOnce() -> T) -> T {
+        let mut reaped = self.reaped.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let waited = wait();
+        *reaped = true;
+        waited
+    }
 }
 
 impl Drop for RegisteredChild {
     fn drop(&mut self) {
-        if let Ok(mut registry) = registry().lock()
-            && let Some(i) = registry.children.iter().position(|pid| *pid == self.0)
+        if let Ok(mut registry) = self.registry.lock()
+            && let Some(i) = registry.children.iter().position(|child| child.pid == self.pid)
         {
             registry.children.remove(i);
         }
@@ -103,17 +134,28 @@ pub fn cleanup_registered() {
 fn cleanup_in(registry: &Mutex<Registry>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let mut pending: Vec<PathBuf> = Vec::new();
+    let mut pending_children: Vec<ChildEntry> = Vec::new();
     let mut stopped_a_child = false;
     loop {
         let (paths, children) = registry.lock().map(|mut registry| (std::mem::take(&mut registry.paths), std::mem::take(&mut registry.children))).unwrap_or_default();
         pending.extend(paths);
-        for pid in children {
-            stop_child(pid);
-            stopped_a_child = true;
-        }
+        pending_children.extend(children);
+        pending_children.retain(|child| match child.reaped.try_lock() {
+            // Not reaped and nobody waiting: stop it, under the lock, so its number
+            // cannot be reaped and reused between the check and the signal.
+            Ok(reaped) if !*reaped => {
+                stop_child(child.pid);
+                stopped_a_child = true;
+                false
+            }
+            // Reaped already: its number may belong to another process now.
+            Ok(_) => false,
+            // The export is waiting on it; it finishes on its own, then this settles.
+            Err(_) => true,
+        });
         remove(&mut pending);
         let registry_empty = registry.lock().map(|registry| registry.paths.is_empty() && registry.children.is_empty()).unwrap_or(true);
-        if pending.is_empty() && registry_empty {
+        if pending.is_empty() && pending_children.is_empty() && registry_empty {
             if !stopped_a_child {
                 return;
             }
@@ -176,6 +218,25 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(child.try_wait().unwrap().is_some(), "the encoder kept running");
+    }
+
+    /// An encoder already reaped through its guard is never signalled by the sweep, so a
+    /// reused process number cannot be hit.
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_never_signals_a_reaped_encoder() {
+        let registry: &'static Mutex<Registry> = Box::leak(Box::new(Mutex::new(Registry::default())));
+        let path = temp("reaped");
+        std::fs::write(&path, b"partial").unwrap();
+        let _file = register_in(registry, &path);
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let encoder = register_child_in(registry, child.id());
+        encoder.wait(|| {
+            let _ = child.kill();
+            child.wait().unwrap()
+        });
+        cleanup_in(registry);
+        assert!(!path.exists(), "the temporary file stayed");
     }
 
     #[cfg(unix)]

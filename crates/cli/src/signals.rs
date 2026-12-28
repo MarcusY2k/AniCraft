@@ -23,13 +23,23 @@ fn interrupted(signal: i32) -> ! {
 /// keep their default action.
 #[cfg(unix)]
 pub fn install() {
-    let _ = std::thread::Builder::new().name("anicraft-signals".into()).spawn(|| {
+    // Registration stays inside the listener thread, so a thread that cannot start
+    // leaves the signals at their default action; the command waits for registration
+    // either way, so no export can create its temporary file before the handler is in.
+    let (registered, wait) = std::sync::mpsc::channel::<()>();
+    let started = std::thread::Builder::new().name("anicraft-signals".into()).spawn(move || {
         use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
-        let Ok(mut signals) = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP]) else { return };
-        if let Some(signal) = signals.forever().next() {
+        let signals = signal_hook::iterator::Signals::new([SIGINT, SIGTERM, SIGHUP]);
+        let _ = registered.send(());
+        if let Ok(mut signals) = signals
+            && let Some(signal) = signals.forever().next()
+        {
             interrupted(signal);
         }
     });
+    if started.is_ok() {
+        let _ = wait.recv();
+    }
 }
 
 #[cfg(windows)]
