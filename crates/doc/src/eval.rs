@@ -137,10 +137,10 @@ pub struct DisplayList {
     /// How each clip's artwork reveals (ADR 0070), by clip index. Sparse: a clip past its end
     /// is [`MaskMode::Coverage`], so lists that don't care leave it empty.
     pub clip_modes: Vec<MaskMode>,
-    /// Groups that fade as one: a symbol instance with an opacity below 1 composites its
-    /// items together, then blends the result at `alpha`, so overlapping parts don't show
-    /// through each other. A group's items are one unbroken run of `items`, nested runs for
-    /// nested groups; a parent always has a lower index.
+    /// Groups that fade as one: a symbol instance (or a filled, stroked shape) with an
+    /// opacity below 1 composites its items together, then blends the result at `alpha`, so
+    /// overlapping parts don't show through each other. A group's items are one unbroken run
+    /// of `items`, nested runs for nested groups; a parent always has a lower index.
     pub groups: Vec<Group>,
     /// Links on text (ADR 0085): `(item, url)` for each item drawing characters that link
     /// somewhere, in item order. Sparse: most lists have none.
@@ -1134,6 +1134,20 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             if s.merge {
                 lc.merged.set(out.items.len() + 1);
             }
+            // A filled, stroked shape below full opacity fades as one, as an instance does:
+            // its fill and stroke composite together, then blend at the shape's alpha, so
+            // where the stroke lies over the fill the two don't show through each other.
+            // (Breaking a faded instance apart puts its alpha on the shape; without this the
+            // overlap would blend twice and the look would change. A shape with only a fill
+            // or only a stroke is one paint already, and mask artwork ignores opacity.)
+            let fade = fx.alpha_factor().unwrap_or(1.0);
+            let (color, group) = if masks.is_none() && fill.is_some() && stroke.is_some() && fade < 1.0 - 1e-4 {
+                let gid = out.groups.len() as u32;
+                out.groups.push(Group { parent: cx.group, alpha: fade, blend: crate::BlendMode::Normal, filters: Arc::from(Vec::new()), clip });
+                (cx.color.concat(&fx.without_alpha()), Some(gid))
+            } else {
+                (color, cx.group)
+            };
             out.items.push(DisplayItem {
                 joins,
                 path,
@@ -1148,7 +1162,7 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
                 clip,
                 masks,
                 guide,
-                group: cx.group,
+                group,
                 image: match &s.fill {
                     Some(Paint::Bitmap { bitmap, .. }) => doc.bitmap(*bitmap).and_then(crate::Bitmap::pixels),
                     _ => None,

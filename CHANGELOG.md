@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+* **Break Apart keeps a faded shape's look.** Breaking apart a half-transparent instance whose
+  artwork is a filled, stroked shape no longer changes how it looks: the shape now fades as one,
+  so where its stroke lies over its fill the two no longer show through each other.
+
 ## 0.4.0 (2026-12-28)
 
 * **Selecting a frame selects its artwork for Edit Multiple Frames** (#1025, #1077). Clicking a
