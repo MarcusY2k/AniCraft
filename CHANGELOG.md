@@ -9,7 +9,6 @@
 * **A damaged agent settings file says why agents can't connect.** When `agents.json` in the
   settings folder can't be read as the agent settings, agents stay out and the status bar now
   shows "AI agents can't connect" with the reason on hover, instead of showing nothing.
->>>>>>> b85d12623992ae2642caf4ada1cff5609c540a39
 * **Saving through a symbolic link keeps the link.** Saving a document whose file is a symbolic
   link now writes the file the link points at, instead of replacing the link with a regular file
   and leaving its target unchanged. A save that fails partway also removes its temporary file
