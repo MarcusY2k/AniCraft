@@ -806,7 +806,10 @@ pub(crate) fn sprite_sheet_files(path: &str) -> Result<[PathBuf; 2]> {
         return Err(EngineError::Param(format!("the sprite sheet image goes to a .png file, and its frame map beside it as .json: “{path}” is not a .png file")));
     }
     let map = image.with_extension("json");
-    if crate::vfs::same_file(&image, &map) || image.to_string_lossy().to_lowercase() == map.to_string_lossy().to_lowercase() {
+    // The map is derived from the named image, so comparing the two is not gated on the
+    // automation roots (the image itself was checked against them).
+    let same = crate::vfs::identity_keys_own(&image).iter().any(|k| crate::vfs::identity_keys_own(&map).contains(k));
+    if same || image.to_string_lossy().to_lowercase() == map.to_string_lossy().to_lowercase() {
         return Err(EngineError::Param(format!("the frame map would be {}, the sheet's own file: name the sheet another file", map.display())));
     }
     Ok([image, map])

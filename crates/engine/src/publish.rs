@@ -313,20 +313,25 @@ pub fn plan(doc: &Document, path: Option<&Path>, only: Option<&[PublishFormat]>)
         p.insert("confirm".into(), json!(true));
         let files = if f == PublishFormat::PngSequence { frame_files } else { outputs.clone() };
         // Two formats writing one file would leave only the second: a PNG sequence's frames are
-        // compared one by one. Names compare as the case-insensitive file systems of Windows and
-        // macOS see them; the same file under two names (a hard link) counts too.
-        let identities: Vec<Vec<crate::vfs::IdentityKey>> = files.iter().map(|file| crate::vfs::identity_keys(file)).collect();
-        for (file, keys) in files.iter().zip(&identities) {
-            let other = seen_names.get(&file.to_string_lossy().to_lowercase()).or_else(|| keys.iter().find_map(|k| seen_files.get(k)));
-            if let Some(other) = other {
-                let clash = file.strip_prefix(&dir).unwrap_or(file);
-                return Err(format!("{} and {} would both write {}: give one of them another output name", other.label(), f.label(), clash.display()));
+        // compared one by one, and its folder is claimed too (another format's file can't be
+        // the folder). Names compare as the case-insensitive file systems of Windows and macOS
+        // see them; the same file under two names (a hard link, a linked folder) counts too.
+        // A format that won't run here writes nothing, so it neither clashes nor claims.
+        if skip.is_none() {
+            let claimed: Vec<&PathBuf> = outputs.iter().chain(&files).collect();
+            let identities: Vec<Vec<crate::vfs::IdentityKey>> = claimed.iter().map(|file| crate::vfs::identity_keys(file)).collect();
+            for (file, keys) in claimed.iter().zip(&identities) {
+                let other = seen_names.get(&file.to_string_lossy().to_lowercase()).or_else(|| keys.iter().find_map(|k| seen_files.get(k)));
+                if let Some(other) = other {
+                    let clash = file.strip_prefix(&dir).unwrap_or(file);
+                    return Err(format!("{} and {} would both write {}: give one of them another output name", other.label(), f.label(), clash.display()));
+                }
             }
-        }
-        for (file, keys) in files.iter().zip(identities) {
-            seen_names.insert(file.to_string_lossy().to_lowercase(), f);
-            for k in keys {
-                seen_files.insert(k, f);
+            for (file, keys) in claimed.iter().zip(identities) {
+                seen_names.insert(file.to_string_lossy().to_lowercase(), f);
+                for k in keys {
+                    seen_files.insert(k, f);
+                }
             }
         }
         steps.push(Step { format: f, command, params: Value::Object(p), outputs, files, scene, frames, skip });

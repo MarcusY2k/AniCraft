@@ -134,3 +134,98 @@ fn publish_names_and_asks_about_each_frame_it_writes() {
     s.execute("file.publish", &json!({"formats": ["png_sequence"]})).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_imported_documents_source_is_protected_too() {
+    let dir = temp("imported");
+    let source = dir.join("walk.fla");
+    std::fs::write(&source, b"the fla").unwrap();
+    let mut s = Session::new(sample::demo());
+    s.imported = Some(crate::cmds_file::Import::of(&source));
+    let err = s.execute("file.export_png", &json!({"path": text(&source), "confirm": true})).unwrap_err();
+    assert!(matches!(err, EngineError::State(_)), "{err}");
+    assert_eq!(std::fs::read(&source).unwrap(), b"the fla", "the imported source is untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_plugin_export_destination_is_trimmed_before_it_is_checked() {
+    let (mut s, dir) = saved("plugintrim");
+    let doc = dir.join("walk.anicraft");
+    let before = std::fs::read(&doc).unwrap();
+    // The command dispatcher and the desktop's own planning both refuse the trimmed name.
+    let p = json!({"format": "nope", "path": format!(" {} ", text(&doc)), "confirm": true});
+    assert!(matches!(s.execute("file.export_plugin", &p), Err(EngineError::State(_))));
+    assert!(matches!(crate::plugin_export::plan(&s, &p), Err(EngineError::State(_))));
+    assert_eq!(std::fs::read(&doc).unwrap(), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_document_outside_the_roots_is_still_not_an_export_destination() {
+    let (mut s, dir) = saved("outsideroots");
+    let doc = dir.join("walk.anicraft");
+    let before = std::fs::read(&doc).unwrap();
+    let (read, write) = (temp("outsideroots-read"), temp("outsideroots-write"));
+    std::fs::hard_link(&doc, write.join("preview.png")).unwrap();
+    let roots = std::sync::Arc::new(crate::access::Roots::new(std::slice::from_ref(&read), Some(&write)).unwrap());
+    let _g = crate::access::confine(roots);
+    let err = s.execute("file.export_png", &json!({"path": text(&write.join("preview.png")), "confirm": true})).unwrap_err();
+    assert!(matches!(err, EngineError::State(_)), "{err}");
+    assert_eq!(std::fs::read(&doc).unwrap(), before, "the document outside the roots is untouched");
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&read);
+    let _ = std::fs::remove_dir_all(&write);
+}
+
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+#[test]
+fn a_file_differing_only_in_case_is_another_file() {
+    let (mut s, dir) = saved("case");
+    let other = dir.join("WALK.anicraft");
+    std::fs::write(&other, b"another document").unwrap();
+    s.execute("file.export_png", &json!({"path": text(&other), "scale": 0.1, "confirm": true})).unwrap();
+    assert_ne!(std::fs::read(&other).unwrap(), b"another document", "the confirmed export replaced that file");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn publish_clashes_cover_the_sequence_folder_and_skip_skipped_formats() {
+    let mut doc = sample::demo();
+    let p = Arc::make_mut(&mut doc.publish);
+    p.png_sequence.enabled = true;
+    p.png_sequence.output = "walk.png".into();
+    p.png.enabled = true;
+    p.png.output = "walk.png".into();
+    assert!(plan(&doc, Some(Path::new("walk.anicraft")), None).is_err(), "the sequence folder can't be the PNG image");
+    // A skipped format (no sounds) writes nothing: its output being a hard link of another
+    // format's is no clash.
+    let dir = temp("skippedclash");
+    std::fs::write(dir.join("walk.html"), b"page").unwrap();
+    #[cfg(unix)]
+    std::fs::hard_link(dir.join("walk.html"), dir.join("walk.wav")).unwrap();
+    let mut doc = sample::demo();
+    let p = Arc::make_mut(&mut doc.publish);
+    p.html.enabled = true;
+    p.audio.enabled = true;
+    assert!(plan(&doc, Some(&dir.join("walk.anicraft")), None).is_ok(), "the skipped audio format claims nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn publish_clashes_see_through_a_linked_folder() {
+    let dir = temp("linkedfolder");
+    std::fs::create_dir_all(dir.join("out")).unwrap();
+    std::os::unix::fs::symlink(dir.join("out"), dir.join("web")).unwrap();
+    let mut doc = sample::demo();
+    let p = Arc::make_mut(&mut doc.publish);
+    p.sprite_sheet.enabled = true;
+    p.sprite_sheet.output = "web/{name}.png".into();
+    p.png.enabled = true;
+    p.png.output = "out/{name}.png".into();
+    let err = plan(&doc, Some(&dir.join("walk.anicraft")), None).unwrap_err();
+    assert!(err.contains("walk.png"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

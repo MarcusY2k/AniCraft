@@ -94,7 +94,9 @@ fn camera_removal(_: &Session, l: &Layer) -> Option<Confirmation> {
 pub(crate) fn destinations(s: &Session, id: &str, p: &Value) -> Result<Vec<PathBuf>> {
     let text = |k: &str| p.get(k).and_then(Value::as_str).map(PathBuf::from);
     Ok(match id {
-        "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_audio" | "file.export_plugin" => text("path").into_iter().collect(),
+        // A plug-in export trims its path before writing it (`plugin_export::plan`).
+        "file.export_plugin" => p.get("path").and_then(Value::as_str).map(|path| PathBuf::from(path.trim())).into_iter().collect(),
+        "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_audio" => text("path").into_iter().collect(),
         "file.export_sprite_sheet" => match p.get("path").and_then(Value::as_str) {
             Some(path) => crate::cmds_file::sprite_sheet_files(path)?.to_vec(),
             None => Vec::new(),
@@ -115,17 +117,49 @@ pub(crate) fn destinations(s: &Session, id: &str, p: &Value) -> Result<Vec<PathB
 /// `confirm`: an export never replaces its own document (the desktop, the CLI, agents and
 /// Publish alike). Also checks a sprite sheet's destination before anything asks or writes.
 pub(crate) fn document_guard(s: &Session, id: &str, p: &Value) -> Result<()> {
-    let files = destinations(s, id, p)?;
-    let Some(doc) = s.path.as_deref() else { return Ok(()) };
-    let doc_keys = crate::vfs::identity_keys(doc);
-    match files.iter().find(|f| f.to_string_lossy().to_lowercase() == doc.to_string_lossy().to_lowercase() || crate::vfs::identity_keys(f).iter().any(|k| doc_keys.contains(k))) {
-        Some(f) => Err(EngineError::State(format!(
-            "{} is the document this comes from ({}): an export never replaces the document it was made from, even with confirm. Choose another file name.",
-            f.display(),
-            doc_name(s)
-        ))),
-        None => Ok(()),
+    guard_destinations(s, &destinations(s, id, p)?)
+}
+
+/// [`document_guard`] for destinations already named: a plug-in export the desktop runs on
+/// its worker, which never passes through the command dispatcher.
+pub(crate) fn guard_destinations(s: &Session, files: &[PathBuf]) -> Result<()> {
+    // The document's own file, and for an imported document the file (or XFL folder) it came
+    // from: neither is an export destination.
+    let mut protected: Vec<&Path> = Vec::new();
+    if let Some(path) = s.path.as_deref() {
+        protected.push(path);
     }
+    if let Some(imported) = &s.imported {
+        protected.push(&imported.source);
+        if imported.package != imported.source {
+            protected.push(&imported.package);
+        }
+    }
+    // Names compare as the file system does: case-insensitively on Windows and macOS, exactly
+    // elsewhere (two files differing only in case are two files there).
+    let same_name = |a: &Path, b: &Path| {
+        if cfg!(any(windows, target_os = "macos")) { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() } else { a == b }
+    };
+    let protected_keys: Vec<Vec<crate::vfs::IdentityKey>> = protected.iter().map(|doc| crate::vfs::identity_keys_own(doc)).collect();
+    for f in files {
+        let keys = crate::vfs::identity_keys_own(f);
+        for (doc, doc_keys) in protected.iter().zip(&protected_keys) {
+            let inside_package = std::fs::metadata(doc).is_ok_and(|m| m.is_dir())
+                && std::fs::symlink_metadata(f).is_ok()
+                && match (crate::vfs::resolved(f), crate::vfs::resolved(doc)) {
+                    (Some(f), Some(doc)) => f != doc && f.starts_with(&doc),
+                    _ => false,
+                };
+            if same_name(f, doc) || keys.iter().any(|k| doc_keys.contains(k)) || inside_package {
+                let name = doc.file_name().map_or_else(|| doc.display().to_string(), |n| n.to_string_lossy().into_owned());
+                return Err(EngineError::State(format!(
+                    "{} is the document this comes from ({name}): an export never replaces the document it was made from, even with confirm. Choose another file name.",
+                    f.display()
+                )));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// The confirmation `id` with `p` needs right now, if any.
@@ -255,8 +289,9 @@ pub fn confirmation(s: &Session, id: &str, p: &Value) -> Option<Confirmation> {
             (!same && crate::vfs::exists(path)).then(|| overwrite(path, "Saving"))
         }
         "file.export_png" | "file.export_gif" | "file.export_apng" | "file.export_webp" | "file.export_svg" | "file.export_video" | "file.export_lottie" | "file.export_html" | "file.export_audio" | "file.export_plugin" => {
-            let path = Path::new(p.get("path").and_then(Value::as_str)?);
-            crate::vfs::exists(path).then(|| overwrite(path, "Exporting"))
+            // The destination as the command writes it (a plug-in export trims its path).
+            let path = destinations(s, id, p).ok()?.into_iter().next()?;
+            crate::vfs::exists(&path).then(|| overwrite(&path, "Exporting"))
         }
         "file.publish" => {
             // Publishing replaces what is already there; what this session published itself

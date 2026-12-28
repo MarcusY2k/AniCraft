@@ -315,10 +315,10 @@ pub fn probe_exists(path: &Path) -> Option<bool> {
     }
 }
 
-/// Whether `a` and `b` name the same existing file: the same canonical path (links, `.` and
-/// `..`, and case on the case-insensitive file systems of Windows and macOS), or, on Unix, one
+/// Whether `a` and `b` name the same file: the same resolved path (links, `.` and `..`, and
+/// case on the case-insensitive file systems of Windows and macOS), or, on Unix, one existing
 /// file under two names (a hard link). Windows has no file identity without `unsafe`, so there
-/// only the canonical path counts. A path automation may not probe is never the same as
+/// only the resolved path counts. A path automation may not probe is never the same as
 /// another. In memory: the same normalized name, and a file.
 pub fn same_file(a: &Path, b: &Path) -> bool {
     let (a, b) = (identity_keys(a), identity_keys(b));
@@ -326,29 +326,52 @@ pub fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 /// One way of naming the file at a path, for telling whether two paths are one file
-/// ([`same_file`]): its canonical path, and on Unix its device and inode, so a hard link's
-/// other name matches too. A set of these tells many destinations apart without asking the
-/// file system about every pair (a sequence's frames against Publish's other formats).
+/// ([`same_file`]): where it resolves to (links in its folders followed, so a file not yet
+/// written through a linked folder matches the same file named directly), and on Unix its
+/// device and inode, so a hard link's other name matches too. A set of these tells many
+/// destinations apart without asking the file system about every pair (a sequence's frames
+/// against Publish's other formats).
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum IdentityKey {
-    Canonical(PathBuf),
+    Resolved(PathBuf),
     #[cfg(unix)]
     Inode(u64, u64),
     Memory(PathBuf),
 }
 
-/// The identity keys of the existing file at `path`: none when there is no such file, or
-/// automation may not probe the path.
+/// Where `path` resolves to, for a path the caller may look at: [`crate::access::resolve`]
+/// without the automation roots (the caller checks those where they apply).
+pub(crate) fn resolved(path: &Path) -> Option<PathBuf> {
+    if in_memory() {
+        return key(path).ok();
+    }
+    crate::access::resolve(path).ok()
+}
+
+/// The identity keys of the file at `path` (written or not): none when automation may not
+/// probe the path.
 pub(crate) fn identity_keys(path: &Path) -> Vec<IdentityKey> {
-    if !crate::access::permitted(path, Access::Probe) {
+    identity_keys_gated(path, true)
+}
+
+/// [`identity_keys`] for the session's own document and a destination already checked
+/// against the automation roots: comparing the two must not go blind because the document
+/// was opened before the roots applied and lies outside them (a hard link to it inside the
+/// write root is still the document). Only equality is revealed, never the file itself.
+pub(crate) fn identity_keys_own(path: &Path) -> Vec<IdentityKey> {
+    identity_keys_gated(path, false)
+}
+
+fn identity_keys_gated(path: &Path, gated: bool) -> Vec<IdentityKey> {
+    if gated && !crate::access::permitted(path, Access::Probe) {
         return Vec::new();
     }
-    if let Some(k) = mem(|m| m.is_file(path).then(|| key(path).ok()).flatten()) {
-        return k.map(IdentityKey::Memory).into_iter().collect();
+    if in_memory() {
+        return mem(|m| m.is_file(path).then(|| key(path).ok()).flatten()).flatten().map(IdentityKey::Memory).into_iter().collect();
     }
     let mut keys = Vec::new();
-    if let Ok(c) = std::fs::canonicalize(path) {
-        keys.push(IdentityKey::Canonical(c));
+    if let Some(r) = resolved(path) {
+        keys.push(IdentityKey::Resolved(r));
     }
     #[cfg(unix)]
     {
