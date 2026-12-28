@@ -135,9 +135,10 @@ impl Agents {
                 self.noted_settings_problem = Some(problem.clone());
             }
             // The file was repaired (a save that fixed it): clear the note it left, which an
-            // unchanged sync would otherwise keep, without clearing an unrelated problem. While
-            // agents are allowed the link's own sync clears it as the server starts.
-            None if !allowed => {
+            // unchanged sync would otherwise keep, without clearing an unrelated problem. The
+            // equality check decides, allowed or not: a repair that leaves the settings as they
+            // were (agents still off in them) changes nothing the link syncs on.
+            None => {
                 if let Some(noted) = self.noted_settings_problem.take()
                     && self.link.status().problem.as_ref() == Some(&LinkProblem::App(noted))
                 {
@@ -247,6 +248,27 @@ mod tests {
         agents.sync(&ctx);
         agents.sync(&ctx);
         assert!(agents.status().port.is_none(), "agents connect after the consent was saved off");
+        assert!(
+            matches!(agents.status().problem, None | Some(LinkProblem::NotAllowed)),
+            "the repaired file still reports a problem: {:?}",
+            agents.status().problem
+        );
+
+        // The same repair with the AI-MCP flag and the launcher's switch on, where the repaired
+        // settings equal the damaged file's (agents off in them either way): the link's sync is
+        // unchanged, so only clearing the note keeps the status bar from blaming the file.
+        std::fs::write(dir.join(cli_agents::SETTINGS_FILE), r#"{"connectAgents": "yes", "allowAgentControl": false}"#).unwrap();
+        let saved = cli_agents::read_saved(&dir);
+        assert!(saved.problem.is_some() && !saved.allows(), "{saved:?}");
+        let mut agents = Agents::new(Some(dir.clone()), AgentSwitch::fixed(true, true), saved.settings);
+        agents.connect_agents = saved.connect_agents;
+        agents.settings_problem = saved.problem;
+        agents.sync(&ctx);
+        assert!(matches!(agents.status().problem, Some(LinkProblem::App(_))), "{:?}", agents.status().problem);
+        agents.set_connect_agents(false).unwrap();
+        agents.sync(&ctx);
+        agents.sync(&ctx);
+        assert!(agents.status().port.is_none(), "agents connect while the settings keep them out");
         assert!(
             matches!(agents.status().problem, None | Some(LinkProblem::NotAllowed)),
             "the repaired file still reports a problem: {:?}",
