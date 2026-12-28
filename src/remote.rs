@@ -17,8 +17,8 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-/// The window's remote control: the `--control` port, or agents while the ArtCraft Launcher's
-/// switch names AniCraft (`crate::agents`).
+/// The window's remote control: the `--control` port, or agents while the person lets them
+/// (`crate::agents`).
 pub struct Remote {
     port: Option<Port>,
     agents: Option<crate::agents::Agents>,
@@ -34,8 +34,9 @@ struct Port {
     file: Option<PathBuf>,
 }
 
-/// Agents may edit this window while the launcher's switch names AniCraft; the link keeps its
-/// token and connection file in the settings folder.
+/// Agents may edit this window while the person lets them (Let AI agents use this window, or the launcher's
+/// switch with the `AI-MCP` flag); the link keeps its token and connection file in the settings
+/// folder.
 pub fn start_agents(app: &mut App, ctx: &egui::Context) {
     let agents = crate::agents::Agents::start(platform::config_dir(), ctx);
     app.remote = Some(Remote { port: None, agents: Some(agents), waiting: VecDeque::new() });
@@ -82,9 +83,19 @@ pub fn port(app: &App) -> Option<u16> {
     app.remote.as_ref().and_then(|r| r.port.as_ref()).map(|p| p.server.port)
 }
 
-/// Where the agents link stands, while the window follows the launcher's switch.
+/// Where the agents link stands, while the window serves agents (not with `--control`).
 pub fn agents_status(app: &App) -> Option<&craft_automation::agents::AgentLinkStatus> {
-    app.remote.as_ref().and_then(|r| r.agents.as_ref()).map(crate::agents::Agents::status)
+    agents(app).map(crate::agents::Agents::status)
+}
+
+/// The agents link, while the window serves agents (not with `--control`).
+pub fn agents(app: &App) -> Option<&crate::agents::Agents> {
+    app.remote.as_ref().and_then(|r| r.agents.as_ref())
+}
+
+/// [`agents`], to change Let AI agents use this window.
+pub fn agents_mut(app: &mut App) -> Option<&mut crate::agents::Agents> {
+    app.remote.as_mut().and_then(|r| r.agents.as_mut())
 }
 
 /// Whether the person is in the middle of an edit a remote one must not join.
@@ -109,7 +120,7 @@ pub fn poll(app: &mut App, ctx: &egui::Context) {
             r.waiting = port;
             for req in agent {
                 // i18n-exempt: the protocol's English, read by the agent
-                req.refuse("AI agents were turned off in the ArtCraft Launcher before this call ran, so it was not run.");
+                req.refuse("AI agents were turned off before this call ran, so it was not run.");
             }
         }
         while let Some(req) = agents.next_call() {
@@ -162,9 +173,13 @@ impl mcp::Host for Live<'_> {
         &self.0.s
     }
     fn execute(&mut self, id: &str, params: &Value) -> Result<Value, String> {
+        if self.0.stagger.is_some() {
+            // i18n-exempt: command error for the live control protocol
+            return Err("Stagger Frames is open. Commit or cancel the preview before running commands.".into());
+        }
         let selected = self.0.s.selection.len();
         let revision = self.0.s.revision;
-        let v = self.0.s.execute(id, params).map_err(|e| e.to_string())?;
+        let v = self.0.execute_with_frame_selection(id, params).map_err(|e| e.to_string())?;
         // An edit to the document behind the start screen: show the document, so the person
         // sees it land (ADR 0059's start screen otherwise covers the workspace).
         if self.0.s.revision != revision {
@@ -175,6 +190,11 @@ impl mcp::Host for Live<'_> {
         anicraft_engine::access::unconfined(|| self.0.announce(id, &v, selected));
         Ok(v)
     }
+}
+
+#[cfg(test)]
+pub(crate) fn live_command(app: &mut App, id: &str, params: &Value) -> Result<Value, String> {
+    mcp::Host::execute(&mut Live(app), id, params)
 }
 
 #[cfg(test)]

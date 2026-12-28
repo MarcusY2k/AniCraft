@@ -18,9 +18,9 @@ Fonts: builds embed Inter, JetBrains Mono, Noto Sans Georgian (the interface off
 checkout, or when one is found next to the repository (ADR 0005). Otherwise they use the
 built-in fallback fonts.
 
-Sound output (ADR 0020) uses `cpal`, which on Linux and the BSDs builds against ALSA: install
+Sound output (ADR 0020) uses `cpal`, which builds against ALSA on Linux. Install
 `libasound2-dev` and `pkg-config` (Debian/Ubuntu), `alsa-lib-devel` (Fedora) or `alsa-lib`
-(Arch, FreeBSD). `cargo build --no-default-features` leaves sound output out (playback is
+(Arch). On FreeBSD, run a PulseAudio-compatible server in the user session. `cargo build --no-default-features` leaves sound output out (playback is
 silent; import, waveforms and audio export still work). Tests never open an audio device.
 
 ### Native UI verification

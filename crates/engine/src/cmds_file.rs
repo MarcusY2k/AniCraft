@@ -3,6 +3,7 @@
 use crate::left_out::LeftOut;
 use crate::params::*;
 use crate::{CommandSpec, EngineError, Result, Session, format};
+use anicraft_doc::publish::{VideoContainer, VideoEncoding, VideoProfile};
 use anicraft_doc::{Document, MAX_STAGE_EDGE, Stage, sample};
 use anicraft_render::{View, render};
 use rayon::prelude::*;
@@ -44,7 +45,7 @@ pub fn specs() -> Vec<CommandSpec> {
             label: "Export Video…",
             menu: "File/Export",
             shortcut: None,
-            params: "{path (.mp4 or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, Opus in WebM, AAC in MP4), ffmpeg? (path; else ANICRAFT_FFMPEG, else ffmpeg on the PATH), confirm?}",
+            params: "{path (.mp4 or .webm), from?, to? (movie frames), scale?, audio? (default true: the movie's sounds, Opus in WebM, AAC in MP4), crf? (quality, lower is better: 0 to 51 for MP4, default 18; 0 to 63 for WebM, default 30), max_bitrate? (kbit/s, 50 to 200000: the video stream's limit, sound not counted; MP4 keeps to it over a 2 s buffer, WebM aims to stay under it and hard content can go above), keyframe_interval? (the most frames between keyframes, 1 to 3600), h264_profile? (MP4 only: baseline | main | high | high422 | high444), pixel_format? (yuv420p (default) | yuv422p | yuv444p), ffmpeg? (path; else ANICRAFT_FFMPEG, else ffmpeg on the PATH), confirm?} → {written, frames, bytes, width, height, fps, audio, encoding (the settings used)}",
             mutates: false,
             run: export_video,
         },
@@ -396,7 +397,7 @@ fn export_png(s: &mut Session, p: &Value) -> Result<Value> {
 pub(crate) const MAX_IMPORT_BYTES: u64 = 256 * 1024 * 1024;
 
 /// Whether `path` names a raster image file AniCraft imports as a bitmap.
-pub(crate) fn is_image(path: &std::path::Path) -> bool {
+pub fn is_image(path: &std::path::Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     matches!(ext.as_deref(), Some("png" | "jpg" | "jpeg" | "bmp" | "webp" | "gif"))
 }
@@ -418,6 +419,20 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
     if !matches!(ext.as_deref(), Some("svg" | "psd")) && !is_image(&path) {
         return Err(EngineError::Param("Import to Stage reads SVG drawings, PNG, JPEG, BMP, WebP, GIF or PSD images, and WAV, Ogg Vorbis or MP3 sounds".into()));
     }
+    let onto_active = match opt_str(p, "layer")? {
+        None | Some("new") => false,
+        Some("active") => true,
+        Some(other) => return Err(EngineError::Param(format!("param 'layer' must be new or active, not '{other}'"))),
+    };
+    // Inside a motion tween the active layer's keyframe is the tween's own key: a drawing put
+    // onto it would not stay where it was placed. Only a drawing that lands on that keyframe (one
+    // layer, nothing masked) is refused; a layered or masked drawing takes its folder instead.
+    let in_tween = onto_active && inside_motion_tween(s);
+    // A bitmap is always one unmasked layer, and reading it adds it to the document: refused here,
+    // before anything changes.
+    if in_tween && !matches!(ext.as_deref(), Some("svg" | "psd")) {
+        return Err(inside_tween_refusal());
+    }
     let size = crate::vfs::len(&path)?;
     if size > MAX_IMPORT_BYTES {
         return Err(EngineError::Format(format!("{} is too large to import", path.display())));
@@ -429,6 +444,9 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
         mask: Option<anicraft_svg::ImportedMask>,
         elements: Vec<anicraft_svg::ImportedElement>,
     }
+    // Reading a PSD adds its bitmaps and ids to the document as it goes: kept, so a refusal below
+    // puts the document back as it was.
+    let mut kept_doc: Option<Document> = None;
     let (width, height, mut layers, bitmap, report_summary, skipped, missing_fonts) = if ext.as_deref() == Some("svg") {
         let drawing = anicraft_svg::import(&bytes).map_err(|e| EngineError::Format(format!("{}: {e}", path.display())))?;
         if drawing.is_empty() {
@@ -439,6 +457,7 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
         let mapped: Vec<StageLayer> = drawing.layers.into_iter().map(|l| StageLayer { name: None, visible: true, mask: l.mask, elements: l.elements }).collect();
         (w, h, mapped, None, summary, rpt.skipped, rpt.missing_fonts)
     } else if ext.as_deref() == Some("psd") {
+        kept_doc = in_tween.then(|| s.doc.clone());
         let psd = crate::psd::import(s, &path, &bytes)?;
         let summary = psd.report_summary();
         let mapped: Vec<StageLayer> = psd.layers.into_iter().map(|l| StageLayer { name: Some(l.name), visible: l.visible, mask: None, elements: vec![l.element] }).collect();
@@ -474,11 +493,6 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
         Some(cy) => cy - height * 0.5,
         None => opt_f32(p, "y")?.unwrap_or(default_y),
     };
-    let onto_active = match opt_str(p, "layer")? {
-        None | Some("new") => false,
-        Some("active") => true,
-        Some(other) => return Err(EngineError::Param(format!("param 'layer' must be new or active, not '{other}'"))),
-    };
     if !(x.is_finite() && y.is_finite()) {
         return Err(EngineError::Param("'x' and 'y' must be numbers".into()));
     }
@@ -503,6 +517,12 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
     let texts = layers.iter().flat_map(|l| l.elements.iter()).filter(|e| matches!(e.kind, anicraft_doc::ElementKind::Text(_))).count();
     let count: usize = layers.iter().map(|l| l.elements.len()).sum();
     let masks = layers.iter().filter(|l| l.mask.is_some()).count();
+    if in_tween && layers.len() == 1 && masks == 0 {
+        if let Some(doc) = kept_doc.take() {
+            s.doc = doc;
+        }
+        return Err(inside_tween_refusal());
+    }
     let (layer_id, ids, made, folder) = if onto_active && layers.len() == 1 && masks == 0 {
         // Onto the active layer's keyframe at the playhead, as a drop on the stage puts it.
         let popped = layers.pop();
@@ -625,6 +645,15 @@ pub(crate) fn import_to_stage(s: &mut Session, p: &Value) -> Result<Value> {
         "skipped": skipped,
         "missing_fonts": missing_fonts,
     }))
+}
+
+/// Whether the playhead is inside a motion tween on the active layer, past the tween's first key.
+fn inside_motion_tween(s: &Session) -> bool {
+    s.active_layer().and_then(|l| l.keyframe_at(s.frame)).is_some_and(|k| k.motion.is_some() && k.start != s.frame)
+}
+
+fn inside_tween_refusal() -> EngineError {
+    EngineError::State("the playhead is inside a motion tween, which can't take a new drawing: move the playhead out of the tween, or import to a new layer".into())
 }
 
 /// A stage has whole-pixel edges. Round up so the imported drawing fits at its original scale.
@@ -862,12 +891,18 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // ffmpeg writes the file, not `vfs`: the automation roots are asked here (ADR 0124).
     let path = crate::access::for_program(&path, crate::access::Access::Write)?;
-    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
+    let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase).unwrap_or_default();
+    let container = VideoContainer::from_extension(&ext).ok_or_else(|| EngineError::Param("video goes to .mp4 or .webm".into()))?;
+    // The encoder settings are checked before ffmpeg starts, so a refusal leaves no file (#752).
+    let encoding = crate::video::encoding_params(p, VideoEncoding::default())?;
+    if let Some(why) = encoding.problem(Some(container)) {
+        return Err(EngineError::Param(why.message()));
+    }
+    let codec = crate::video::encoder_args(container, &encoding);
     // Sound is encoded by the same ffmpeg: Opus in WebM (royalty-free), AAC in MP4.
-    let (codec, audio_codec): (&[&str], &[&str]) = match ext.as_deref() {
-        Some("webm") => (&["-c:v", "libvpx-vp9", "-b:v", "0", "-crf", "30", "-row-mt", "1"], &["-c:a", "libopus", "-b:a", "160k"]),
-        Some("mp4" | "m4v" | "mov") => (&["-c:v", "libx264", "-crf", "18", "-preset", "medium", "-movflags", "+faststart"], &["-c:a", "aac", "-b:a", "192k"]),
-        _ => return Err(EngineError::Param("video goes to .mp4 or .webm".into())),
+    let audio_codec: &[&str] = match container {
+        VideoContainer::WebM => &["-c:a", "libopus", "-b:a", "160k"],
+        VideoContainer::Mp4 => &["-c:a", "aac", "-b:a", "192k"],
     };
     let last = s.doc.frame_count().saturating_sub(1);
     let from = opt_u32(p, "from")?.unwrap_or(0).min(last);
@@ -877,11 +912,17 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let view = View::stage(&s.doc, scale_param(p)?);
     let (w, h, fps) = (view.width, view.height, s.doc.stage.fps);
+    let want_audio = opt_bool(p, "audio")?.unwrap_or(true);
     let program = ffmpeg_program(p)?;
+    // Write to a sibling temporary file with the same extension, then rename into place on
+    // success, so a failure or cancel never destroys an existing output file.
+    let tmp_name = format!(".anicraft-video-{}-{}.{ext}", std::process::id(), crate::vfs::random_suffix());
+    let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
+    let tmp = crate::access::for_program(&tmp, crate::access::Access::Write)?;
     let size = format!("{w}x{h}");
     let rate = format!("{fps}");
     // The soundtrack (when the movie has sounds) goes to ffmpeg as a WAV beside the frames.
-    let track = if opt_bool(p, "audio")?.unwrap_or(true) && anicraft_doc::sound::has_sounds(&s.doc) { Some(crate::cmds_sound::temp_track(s, from, to)?) } else { None };
+    let track = if want_audio && anicraft_doc::sound::has_sounds(&s.doc) { Some(crate::cmds_sound::temp_track(s, from, to)?) } else { None };
     let mut args: Vec<&std::ffi::OsStr> = Vec::new();
     for a in ["-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgba", "-s", &size, "-r", &rate, "-i", "-"] {
         args.push(a.as_ref());
@@ -893,25 +934,25 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => args.push("-an".as_ref()),
     }
-    for a in ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2", "-pix_fmt", "yuv420p"] {
+    for a in ["-vf", "pad=ceil(iw/2)*2:ceil(ih/2)*2"] {
         args.push(a.as_ref());
     }
     args.extend(codec.iter().map(std::ffi::OsStr::new));
     if track.is_some() {
         args.extend(audio_codec.iter().map(std::ffi::OsStr::new));
     }
-    args.push(path.as_os_str());
-    let mut child = std::process::Command::new(&program)
+    args.push(tmp.as_os_str());
+    let mut command = std::process::Command::new(&program);
+    command
         .args(&args)
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::piped())
-        .spawn()
-        .map_err(|e| {
-            EngineError::State(format!(
-                "AniCraft makes video with ffmpeg, which could not be started ({e}). Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it."
-            ))
-        })?;
+        .stderr(std::process::Stdio::piped());
+    let mut child = crate::video::spawn(&mut command).map_err(|e| {
+        EngineError::State(format!(
+            "AniCraft makes video with ffmpeg, which could not be started ({e}). Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it. See the guide: Exporting and Publish › Video › Setting up ffmpeg."
+        ))
+    })?;
     // Read ffmpeg's messages as they come, so a full pipe never stalls it.
     let mut err_pipe = child.stderr.take();
     let messages = std::thread::spawn(move || {
@@ -949,23 +990,47 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
         }
     }
     if matches!(failure, Some(EngineError::Cancelled)) {
-        // Cancelled while publishing: ffmpeg stops, and its unfinished file goes.
+        // Cancelled while publishing: ffmpeg stops, and its unfinished temp file goes.
         let _ = child.kill();
     }
-    let status = child.wait()?;
-    let log = messages.join().unwrap_or_default();
-    if let Some(e) = failure {
-        if matches!(e, EngineError::Cancelled) {
-            let _ = crate::vfs::remove_file(&path);
+    let status = match child.wait() {
+        Ok(st) => st,
+        Err(e) => {
+            if child.kill().is_ok() {
+                let _ = child.wait();
+            }
+            let _ = crate::vfs::remove_file(&tmp);
+            return Err(e.into());
         }
+    };
+    let log = messages.join().unwrap_or_default();
+    // A cancel that came after the last frame was sent still wins: the existing file stays.
+    if failure.is_none() && job.is_some_and(|j| j.cancelled()) {
+        failure = Some(EngineError::Cancelled);
+    }
+    if let Some(e) = failure {
+        let _ = crate::vfs::remove_file(&tmp);
         return Err(e);
     }
     if !status.success() || written != to - from + 1 {
+        let _ = crate::vfs::remove_file(&tmp);
         let tail: Vec<&str> = log.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(EngineError::Format(format!("ffmpeg could not make the video ({status}): {}", if tail.is_empty() { "no message".to_string() } else { tail.join(" | ") })));
     }
+    if let Err(e) = crate::vfs::rename(&tmp, &path) {
+        let _ = crate::vfs::remove_file(&tmp);
+        return Err(e.into());
+    }
     let bytes = crate::vfs::len(&path).unwrap_or(0);
-    Ok(cut.noted(json!({"written": path.display().to_string(), "frames": written, "bytes": bytes, "width": w, "height": h, "fps": fps, "audio": track.is_some()})))
+    // What the encoder was told; null: its own choice.
+    let used = json!({
+        "crf": encoding.crf.unwrap_or(container.default_crf()),
+        "max_bitrate": encoding.max_bitrate,
+        "keyframe_interval": encoding.keyframe_interval,
+        "h264_profile": encoding.h264_profile.map(VideoProfile::key),
+        "pixel_format": encoding.pixel_format.unwrap_or_default().key(),
+    });
+    Ok(cut.noted(json!({"written": path.display().to_string(), "frames": written, "bytes": bytes, "width": w, "height": h, "fps": fps, "audio": track.is_some(), "encoding": used})))
 }
 
 fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {

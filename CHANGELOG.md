@@ -2,6 +2,64 @@
 
 ## Unreleased
 
+* **A step-by-step guide to setting up ffmpeg for video** (#1064, in part). The guide's Video
+  section now has **Setting up ffmpeg** for Windows, macOS, Linux and FreeBSD: where to get it,
+  how to put it on your path or set `ANICRAFT_FFMPEG`, how to check for the encoders WebM and
+  MP4 need, and why WebM is the royalty-free default. The troubleshooting page lists
+  the causes of a failed video export or import. The message AniCraft shows when ffmpeg can't be
+  started now names that section.
+* **A background for the Frame Picker's pictures** (#984; reported by ssyah00). Frames now sit
+  on the document's Stage colour instead of the panel's, so black artwork shows in a dark theme
+  and white artwork in a light one. **Background** in the panel also offers Light, Dark and
+  Checkerboard; the choice is kept from session to session and changes neither the artwork nor
+  exports.
+* **Ink Bottle on a raw fill restyles its outline instead of adding one behind it** (#1041, reported by aaronzuefeldt).
+  Clicking inside a merge-drawing fill with the **Ink Bottle** (**S**) now updates the lines
+  running along its outer outline and holes in place (and adds raw line work for any missing
+  part of the outline) instead of stroking the fill element underneath the existing lines.
+  A line that continues past the outline is restyled as a whole, tail included.
+* **Document Settings from the stage menu** (#1023, reported by viktorbob). Right-click an empty
+  spot of the stage and choose **Document Settings** (also Modify › Document Settings, Ctrl+J).
+* **Create Classic Tween, Create Shape Tween and Remove Tween act on every selected layer** (#985).
+  Selecting frames across layers and choosing **Insert › Create Classic Tween**,
+  **Insert › Create Shape Tween** or **Insert › Remove Tween** (or from the timeline's menus)
+  now creates or removes tweens on every selected layer whose span meets the selection, in one
+  undo step. **Remove Tween** stays available whenever at least one selected layer has a tween
+  in the selection, leaving layers without tweens unchanged.
+* **Shapes with a single gap in their outline fill whole** (#1018). A Flash (.fla) or XFL shape
+  whose outline has one gap, such as one that stops short of a corner, now fills its whole area;
+  only that gap is bridged, instead of the fill cutting straight across the shape. An outline
+  with several gaps still closes each run on its own, so its fill can still cut across the shape.
+* **Encoder settings for video export** (#752, reported by henok-ts): `file.export_video` and
+  Publish Settings › Video set the quality (crf), a bitrate limit for the picture, the most frames
+  between keyframes, the H.264 profile and the colour detail (4:2:0, 4:2:2, 4:4:4). Each is
+  optional, and left out the video is made as before. Settings that can't make a video are
+  refused before ffmpeg starts. A document that sets any of them is saved as format version 7,
+  so an older build refuses to open it instead of dropping the settings; with none set it is
+  written as before.
+
+## 0.4.0 (2026-12-19)
+
+* Brush strokes respond to shared tablet pressure on Windows, macOS, X11, Xwayland,
+  and native Wayland. On native Wayland, once a pen is first used over the editor, floating panels
+  and Test Movie stay inside the editor so the pen can still operate them; mouse-only sessions
+  keep their windows. Client-side title bars
+  still need a mouse.
+* **Tool flyouts** (#887, backlog P-024). Click a grouped button to use its displayed tool,
+  or hold and drag to choose another. The corner triangle, right-click, and keyboard also
+  open the choices. Each group remembers its last-used tool across restarts, including
+  tools chosen by shortcut. Snap to Objects and the fill and stroke swatches stay visible
+  while the tool list scrolls.
+
+* **Agents in the open window without the launcher.** Preferences › Agents › **Let AI agents
+  use this window** (off until you turn it on) lets agents edit the AniCraft window you have open through
+  plain `anicraft-cli mcp`, as the launcher's switch does with the suite's `AI-MCP` flag: the
+  same loopback link, token and agent folders. With the flag the launcher's switch still decides.
+  `--control` with `mcp --bridge` still works for now (deprecated). docs/mcp.md now starts with
+  how to set up the CLI, for the open window and headless.
+* **A failed or cancelled video export now leaves an existing file in place.** `file.export_video`
+  writes to a sibling temporary file and moves it into place only after ffmpeg succeeds, removing
+  the temporary file on failure or cancel.
 * **Array panel** (Window › Array): preview and commit Linear, Grid, and Radial
   layouts, including Circle and Spiral. Property stops and easing vary transforms,
   colour effects, and filters across instances. Spatial output can give each
@@ -87,6 +145,9 @@
   and the file dialogs now read `.bmp`, `.webp` and `.gif` images in addition to PNG and JPEG,
   converting them losslessly to PNG in the document (first frame only for animated GIF and WebP;
   **Import Video…** still imports an animated GIF's frames through ffmpeg).
+* **Curves on either side of a crossing line stay independent** (#749): dragging a curve handle or
+  bending a curve at a junction where three or more edges meet (such as a straight line crossing a
+  curve) no longer turns the opposite curve's handle; smooth two-edge anchors still couple as before.
 * **Layer effects and the Frame Picker** (M7, ADR 0141; backlog P-026 and P-027; #464, #60,
   #452, #656). Both follow first versions by DadStay in outside PR #619, rebuilt.
   * **A colour effect, a blend mode and filters on a layer or on a keyframe.** Properties ›
@@ -108,6 +169,31 @@
 * **Lottie export includes placed bitmaps** (#755, reported by henok-ts): imported images and
   other placed bitmaps become image layers with embedded PNG assets, keeping their tweens,
   opacity and masks. Bitmap fills are still named in the export report.
+* **A first-use hint that a fill and its outline are separate pieces** (#343, backlog P-017):
+  the first time a click with the Selection tool takes one piece of merged drawing that has
+  others joined to it, the status bar says that a double-click selects them all. It is said
+  once; a preference remembers it.
+* **Moving artwork leaves a faint ghost and hides the selection box** (#592, #586, backlog P-057):
+  dragging a selection with the Selection tool, Free Transform (by its body), Subselection or Edit
+  Multiple Frames now keeps a faint picture of the artwork at its press position underneath the
+  live artwork until you let go. The Selection tool also hides the selection box and raw
+  selection stipple while the button is held (symbol instances and groups show a small unfilled
+  circle at their transformation point instead); Free Transform keeps its box and handles.
+* **Selected and IME composition text is readable in every theme** (#765, reported by JoeBut):
+  highlighted text and Input Method Editor preedit characters in text fields now use the
+  palette's main text colour over the selection highlight instead of the accent colour. The text
+  cursor and the underlines under preedit characters now use theme colours too, and a focused text
+  field's outline is drawn in the text colour.
+
+* **Lottie export keeps slow-starting eases after a hold as Bézier keys** (#757, reported by
+  henok-ts): when a held property starts moving gently with a slow-starting ease (such as Quad In,
+  Cubic In or Back In), Lottie export no longer swallows the ease's first frame into the hold and
+  breaks the motion into extra keys.
+* **Guide layers inside a symbol stay inside the symbol** (#761, reported by T3rragon): plain
+  and motion-guide layers on a symbol's timeline no longer show or answer clicks on a parent
+  timeline's stage; they appear only while editing that symbol (including edit-in-place, on the
+  edited instance alone) and still steer guided tweens inside it.
+
 * **Third issue batch** (M8, ADR 0136; backlog P-012, P-018, P-020, P-021). Fifteen pull
   requests from outside, merged with their commits and listed below, by Yusuf Mantam (YusufMntm),
   Ap3pp3rs94 and Will Makes (WillMakes), with these fixes on top:
