@@ -803,6 +803,7 @@ fn unite_stroke_pieces(ops: Vec<Prepared>) -> Vec<Prepared> {
 fn same_paint_overlap(a: &Prepared, b: &Prepared) -> bool {
     let solid = a.shader.is_solid();
     a.run != 0
+        && a.group.is_some()
         && a.run == b.run
         && (a.stroke || b.stroke)
         && a.clip == b.clip
