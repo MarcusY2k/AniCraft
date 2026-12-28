@@ -183,10 +183,44 @@ fn a_stroke_piece_joins_the_fill_beside_it() {
     assert!(runs[0] != 0 && runs[0] == runs[1], "{runs:?}");
 }
 
+/// The most green shows beyond what the fills alone give, well inside the square. Over white a
+/// half-alpha red fill is `(1, 0.5, 0.5)` and blue is `(0, 0, 1)`, so its green is half its red
+/// and anything above that is the background coming through. (`leak` would count the
+/// translucent interior's own green, which is not a seam.)
+fn excess_leak(pm: &Pixmap) -> f32 {
+    let mut worst = 0.0f32;
+    for y in 22..78 {
+        for x in 22..78 {
+            let p = pm.pixel(x, y).unwrap();
+            worst = worst.max(p[1] - 0.5 * p[0]);
+        }
+    }
+    worst
+}
+
 #[test]
 fn joined_fills_at_different_fades_keep_their_shared_edge() {
     // A half-transparent fill beside an opaque one: the shared edge is covered by both
-    // together, so the background does not leak through it.
+    // together, so the background does not leak through it beyond the translucent fill.
     let pm = draw(halves(true, Rgba::new(1.0, 0.0, 0.0, 0.5), BLUE), askew(), Some(Rgba::WHITE));
-    assert!(leak(&pm) < 0.02, "{}", leak(&pm));
+    assert!(excess_leak(&pm) < 0.02, "{}", excess_leak(&pm));
+}
+
+#[test]
+fn a_repeated_raw_piece_over_a_seam_does_not_double_paint() {
+    // The half-transparent left piece drawn twice over the same area, in one run with its
+    // neighbour: the overlap is added up once, so the picture matches the single draw.
+    let single = halves(true, Rgba::new(1.0, 0.0, 0.0, 0.5), BLUE);
+    let mut repeated = single.clone();
+    repeated.push(DisplayItem { joins: true, ..single[0].clone() });
+    let one = draw(single, askew(), Some(Rgba::WHITE));
+    let two = draw(repeated, askew(), Some(Rgba::WHITE));
+    for y in 22..78 {
+        for x in 22..78 {
+            let (a, b) = (one.pixel(x, y).unwrap(), two.pixel(x, y).unwrap());
+            for c in 0..4 {
+                assert!((a[c] - b[c]).abs() < 0.02, "({x}, {y}) channel {c}: single {a:?}, repeated {b:?}");
+            }
+        }
+    }
 }

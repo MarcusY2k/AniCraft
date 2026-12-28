@@ -1908,3 +1908,46 @@ fn layers_that_follow_a_parent_layer_come_across() {
     let page = to_html(&arm, &HtmlOptions::default()).unwrap().html;
     assert!(page.contains("\"r\":["), "followers carry their space");
 }
+
+#[test]
+fn offsets_that_cancel_between_nested_groups_fade_the_shape_as_one_in_the_page() {
+    // The ancestors' offsets cancel when composed, so the half-alpha shape inside them groups
+    // as the evaluator groups it, not as if an offset still applied.
+    let advanced = |add: f32| ColorEffect::Advanced(ColorTransform { mul: [1.0; 4], add: [0.0, 0.0, 0.0, add] });
+    let object = Arc::new(Element {
+        id: ElementId(3),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::Alpha(0.5),
+        kind: ElementKind::Shape(Shape::filled(Path::rect(10.0, 10.0, 80.0, 60.0), Paint::Solid(Rgba::hex(0xff0000))).with_stroke(Rgba::hex(0x0000ff), 20.0)),
+    });
+    let inner = Arc::new(Element { id: ElementId(2), name: String::new(), transform: Affine::IDENTITY, color: advanced(-0.25), kind: ElementKind::group(LayerId(2), vec![object]) });
+    let outer = Arc::new(Element { id: ElementId(1), name: String::new(), transform: Affine::IDENTITY, color: advanced(0.25), kind: ElementKind::group(LayerId(1), vec![inner]) });
+    let mut doc = Document::default();
+    Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap().elements = vec![outer];
+    let m = movie(&doc, &HtmlOptions::default());
+    let items = m.json["contents"][0]["l"][0]["e"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(items[0]["mg"].is_u64(), "cancelled offsets must group the shape: {items:?}");
+    let mut js = Js::new(&m);
+    js.eval("P.start()");
+    let st = start(&doc, &mut NoScripts).state;
+    same_display_list(&mut js, &m, &doc, &st, "offsets cancelling between nested groups");
+}
+
+#[test]
+fn a_zero_width_stroke_still_fades_its_fill_as_one_group() {
+    // The evaluator groups a filled shape with a stroke of any width, so the page must give the
+    // fill the same run even though a zero-width stroke is drawn as nothing.
+    let shape = Shape::filled(Path::rect(10.0, 10.0, 80.0, 60.0), Paint::Solid(Rgba::hex(0xff0000))).with_stroke(Rgba::hex(0x0000ff), 0.0);
+    let el = Arc::new(Element { id: ElementId(1), name: String::new(), transform: Affine::IDENTITY, color: ColorEffect::Alpha(0.5), kind: ElementKind::Shape(shape) });
+    let mut doc = Document::default();
+    Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap().elements = vec![el];
+    let m = movie(&doc, &HtmlOptions::default());
+    let items = m.json["contents"][0]["l"][0]["e"].as_array().unwrap();
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert!(items[0]["mg"].is_u64(), "the fill is one fade run with its zero-width stroke: {items:?}");
+    assert!(items[0].get("s").is_none(), "a zero-width stroke draws nothing in the page: {items:?}");
+    let st = start(&doc, &mut NoScripts).state;
+    assert_eq!(evaluate_player(&doc, &st).groups.len(), 1);
+}

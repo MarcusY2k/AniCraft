@@ -1280,3 +1280,50 @@ fn shapes_of_one_merged_drawing_join_the_one_before() {
     let joins: Vec<(u64, bool)> = evaluate(&d, 0).items.iter().map(|i| (i.element.0, i.joins)).collect();
     assert_eq!(joins, [(6, false), (7, true), (1, false), (2, true), (3, false), (4, false), (5, true)]);
 }
+
+/// A filled, stroked shape at `alpha`, the artwork the fade-group tests draw.
+fn faded_object(id: u64, color: ColorEffect) -> Element {
+    let shape = Shape::filled(Path::rect(0.0, 0.0, 10.0, 10.0), Paint::Solid(Rgba::BLACK)).with_stroke(Rgba::BLACK, 2.0);
+    Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color, kind: ElementKind::Shape(shape) }
+}
+
+/// A group of `members` under an alpha offset of `add` (and no multiplier).
+fn offset_group(id: u64, add: f32, members: Vec<Element>) -> Element {
+    let color = ColorEffect::Advanced(crate::ColorTransform { mul: [1.0; 4], add: [0.0, 0.0, 0.0, add] });
+    let members = members.into_iter().map(Arc::new).collect();
+    Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color, kind: ElementKind::group(LayerId(id), members) }
+}
+
+#[test]
+fn offsets_that_cancel_between_nested_groups_still_fade_the_shape_as_one() {
+    // The ancestors' offsets cancel to zero when composed, so the shape's own half alpha fades
+    // it as one group, as the page does too.
+    let mut d = Document::default();
+    push(layer0(&mut d), 0, offset_group(1, 0.25, vec![offset_group(2, -0.25, vec![faded_object(3, ColorEffect::Alpha(0.5))])]));
+    let list = evaluate(&d, 0);
+    assert_eq!(list.groups.len(), 1, "{:?}", list.groups);
+    assert_eq!(list.items[0].group, Some(0));
+    assert!((list.groups[0].alpha - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn a_direct_child_offset_keeps_its_paints_apart() {
+    // The group's offset is cancelled by the shape's own, which is nonzero: no fade group.
+    let own = ColorEffect::Advanced(crate::ColorTransform { mul: [1.0, 1.0, 1.0, 0.5], add: [0.0, 0.0, 0.0, -0.25] });
+    let mut d = Document::default();
+    push(layer0(&mut d), 0, offset_group(1, 0.25, vec![faded_object(2, own)]));
+    let list = evaluate(&d, 0);
+    assert!(list.groups.is_empty(), "{:?}", list.groups);
+    assert_eq!(list.items[0].group, None);
+}
+
+#[test]
+fn an_inherited_offset_keeps_the_composed_alpha_of_a_shape() {
+    // A 0.2 offset above a half-alpha shape: 0.7 on the item, and no fade group that would
+    // clamp the shape to full before fading it to 0.5.
+    let mut d = Document::default();
+    push(layer0(&mut d), 0, offset_group(1, 0.2, vec![faded_object(2, ColorEffect::Alpha(0.5))]));
+    let list = evaluate(&d, 0);
+    assert!(list.groups.is_empty(), "{:?}", list.groups);
+    assert!((list.effective_alpha(&list.items[0]) - 0.7).abs() < 1e-4, "{}", list.effective_alpha(&list.items[0]));
+}

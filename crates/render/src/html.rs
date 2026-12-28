@@ -690,9 +690,10 @@ impl<'a> Bake<'a> {
     }
 
     /// The items of one element on `layer` at frame `f` (its keyframe starts at `start`).
-    /// `alpha_offset` says an authored group around it (or it itself, before composition)
-    /// carries an alpha offset: composition can cancel offsets out, and a cancelled offset
-    /// must not make the shape fade as one group when the evaluator keeps its paints apart.
+    /// `alpha_offset` says the element's own colour, or the colour composed from the groups
+    /// around it (`el` is already placed in them), carries an alpha offset. Offsets that cancel
+    /// out when composed read as zero, as the evaluator's composed colour does; only a nonzero
+    /// offset on the element itself or the composed colour keeps its paints apart.
     fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, out: &mut Vec<Value>, alpha_offset: bool, depth: usize) {
         if !el.transform.is_finite() {
             return;
@@ -706,6 +707,8 @@ impl<'a> Bake<'a> {
                     self.notes.entry(WARPED_BITMAPS).or_default().insert(el.id.0);
                 }
                 let stroke = s.stroke.as_ref().filter(|st| st.width.is_finite() && st.width > 0.0);
+                // A zero-width stroke is no paint in the page, but the evaluator still groups
+                // the shape for it, so the fade run is decided from the shape's own stroke.
                 // The fade group this shape's items belong to, if any: a filled, stroked
                 // shape below full opacity fades as one (its variable-width stroke may bake
                 // as a second item), as the evaluator groups it. Raw fill and stroke pieces
@@ -716,7 +719,7 @@ impl<'a> Bake<'a> {
                 // the player never infers it from a cancelled offset.
                 let fade = (!alpha_offset).then(|| el.color.transform().alpha_factor()).flatten().filter(|a| *a < 1.0 - 1e-4);
                 let run = match fade {
-                    Some(_) if s.fill.is_some() && stroke.is_some() => {
+                    Some(_) if s.fill.is_some() && s.stroke.is_some() => {
                         self.next_fade_run += 1;
                         Some(self.next_fade_run)
                     }
@@ -746,16 +749,18 @@ impl<'a> Bake<'a> {
                 // A fade run never crosses a group's boundary, as in the evaluator, nested
                 // groups included: walk the members here instead of flattening them, so each
                 // authored group ends the run and its alpha offset stays in context.
-                    if depth < MAX_GROUP_DEPTH {
+                if depth < MAX_GROUP_DEPTH {
                     for m in el.kind.group_members() {
-                        let offset = alpha_offset || el.color.transform().add[3] != 0.0 || m.color.transform().add[3] != 0.0;
+                        // `el` is placed, so its colour already composes every group above it:
+                        // offsets that cancel out up there read as zero here, as in the evaluator.
+                        let offset = el.color.transform().add[3] != 0.0 || m.color.transform().add[3] != 0.0;
                         let mut placed = (*m).clone();
                         placed.transform = el.transform.mul(&m.transform);
                         placed.color = el.color.nested(&m.color);
                         self.element(&placed, layer, f, start, out, offset, depth + 1);
                     }
                 }
-                }
+            }
             ElementKind::Text(t) => match &t.field {
                 Some(f) => {
                     let item = self.field(el, t, f);
