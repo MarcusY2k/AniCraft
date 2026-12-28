@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+* **Help and guide corrections.** `anicraft-cli run --help` now says that a bare script array is
+  not rolled back when a step fails (earlier exports stay), while a saved command leaves the
+  document unchanged; the guide names Slovak and Brazilian Portuguese as the interface languages
+  release builds include, explains that the window offers 1 to 120 fps while `doc.set_stage`
+  accepts up to 240, and lists all six MCP tools including `agent_folders`. The release and web
+  pages now say that releases carry the web zip and the FreeBSD `.pkg` packages.
+
 ## 0.4.0 (2026-12-28)
 
 * **Selecting a frame selects its artwork for Edit Multiple Frames** (#1025, #1077). Clicking a
