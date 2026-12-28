@@ -13,9 +13,22 @@ static INTERRUPTED: AtomicI32 = AtomicI32::new(0);
 /// Removes an interrupted export's registered temporary files, then exits with
 /// 128 + the signal.
 fn interrupted(signal: i32) -> ! {
-    INTERRUPTED.store(signal, Ordering::SeqCst);
+    if !claim_exit(&INTERRUPTED, signal) {
+        // Normal completion claimed the exit first: it is already on its way out.
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(60));
+        }
+    }
     anicraft_engine::temp_files::cleanup_registered();
     std::process::exit(128 + signal);
+}
+
+/// Claims the process exit for `claim` (a signal number, or -1 for normal completion):
+/// exactly one side wins, so a signal arriving as the command finishes cannot cut the
+/// cleanup short or report the wrong status, and normal completion already claimed is
+/// where a newly arriving signal stops taking precedence.
+fn claim_exit(state: &AtomicI32, claim: i32) -> bool {
+    state.compare_exchange(0, claim, Ordering::SeqCst, Ordering::SeqCst).is_ok()
 }
 
 /// Installs the interruption handler. The signals are registered inside the listener
@@ -50,20 +63,14 @@ pub fn install() {
 #[cfg(not(any(unix, windows)))]
 pub fn install() {}
 
-/// The code the process exits with after a command: its own, unless an interruption is
-/// being handled, in which case the handler exits with the signal's code and the command
-/// must not report its own over it.
-fn exit_code(code: i32, interrupted: i32) -> Option<i32> {
-    (interrupted == 0).then_some(code)
-}
-
-/// Exits after a command, waiting for the interruption handler when one is running.
+/// Exits after a command, unless an interruption claimed the exit first, in which
+/// case the handler exits with the signal's code once its cleanup is done.
 pub fn finish(code: i32) -> ! {
-    match exit_code(code, INTERRUPTED.load(Ordering::SeqCst)) {
-        Some(code) => std::process::exit(code),
-        None => loop {
-            std::thread::sleep(std::time::Duration::from_secs(60));
-        },
+    if claim_exit(&INTERRUPTED, -1) {
+        std::process::exit(code);
+    }
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(60));
     }
 }
 
@@ -72,11 +79,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_command_reports_its_own_code_only_without_an_interruption() {
-        assert_eq!(exit_code(0, 0), Some(0));
-        assert_eq!(exit_code(1, 0), Some(1));
-        assert_eq!(exit_code(0, 2), None, "the handler's 130 stands");
-        assert_eq!(exit_code(1, 15), None, "the handler's 143 stands");
+    fn exactly_one_side_claims_the_exit() {
+        let state = AtomicI32::new(0);
+        assert!(claim_exit(&state, 2), "the interruption claims first");
+        assert!(!claim_exit(&state, -1), "normal completion cannot take it back");
+        let state = AtomicI32::new(0);
+        assert!(claim_exit(&state, -1), "normal completion claims first");
+        assert!(!claim_exit(&state, 15), "a late signal does not take precedence");
     }
 
     /// Installing registers the handler without interrupting anything.

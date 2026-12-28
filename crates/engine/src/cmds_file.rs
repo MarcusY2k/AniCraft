@@ -951,6 +951,7 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::piped());
+    let starting = crate::temp_files::starting();
     let mut child = crate::video::spawn(&mut command).map_err(|e| {
         EngineError::State(format!(
             "AniCraft makes video with ffmpeg, which could not be started ({e}). Install it from ffmpeg.org, or point ANICRAFT_FFMPEG at it. See the guide: Exporting and Publish › Video › Setting up ffmpeg."
@@ -959,6 +960,7 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     // The encoder stops with us if the process is interrupted, so it cannot recreate
     // the temporary file after the sweep removes it (#1097).
     let encoder_registered = crate::temp_files::register_child(child.id());
+    drop(starting);
     // Read ffmpeg's messages as they come, so a full pipe never stalls it.
     let mut err_pipe = child.stderr.take();
     let messages = std::thread::spawn(move || {
@@ -1001,15 +1003,15 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Through the guard, so the interruption sweep can never signal this encoder's
     // process number after it has been reaped (#1097).
-    let waited = encoder_registered.wait(|| match child.wait() {
+    let waited = match encoder_registered.wait(&mut child) {
         Ok(st) => Ok(st),
         Err(e) => {
             if child.kill().is_ok() {
-                let _ = child.wait();
+                let _ = encoder_registered.wait(&mut child);
             }
             Err(e)
         }
-    });
+    };
     let status = match waited {
         Ok(st) => st,
         Err(e) => {
@@ -1030,6 +1032,11 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
         let _ = crate::vfs::remove_file(&tmp);
         let tail: Vec<&str> = log.lines().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
         return Err(EngineError::Format(format!("ffmpeg could not make the video ({status}): {}", if tail.is_empty() { "no message".to_string() } else { tail.join(" | ") })));
+    }
+    if crate::temp_files::interrupted() {
+        // Interrupted after encoding but before the rename: the existing output stays.
+        let _ = crate::vfs::remove_file(&tmp);
+        return Err(EngineError::Cancelled);
     }
     if let Err(e) = crate::vfs::rename(&tmp, &path) {
         let _ = crate::vfs::remove_file(&tmp);

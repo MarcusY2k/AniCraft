@@ -12,18 +12,22 @@
 //! and the registry is empty again once an export ends either way.
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 #[derive(Default)]
 struct Registry {
     paths: Vec<PathBuf>,
     children: Vec<ChildEntry>,
+    /// Encoders being spawned, not yet registered: the sweep waits for these, so it
+    /// cannot finish in the gap between spawning an encoder and registering it.
+    starting: usize,
 }
 
 /// A registered encoder: its process id, and whether it has been reaped. The sweep
-/// signals the id only while holding the reaped flag's lock, and the export holds that
-/// lock across its wait, so the sweep can never signal an id whose encoder has been
-/// reaped and whose number the system may have handed to another process.
+/// signals the id only while holding the reaped flag's lock, and the export marks the
+/// flag as soon as its wait reaps the encoder, so the sweep does not signal an id whose
+/// encoder is gone and whose number the system may have handed to another process.
 #[derive(Clone)]
 struct ChildEntry {
     pid: u32,
@@ -46,6 +50,42 @@ pub struct Registered {
 /// Registers `path` for removal if the process is interrupted.
 pub fn register(path: &Path) -> Registered {
     register_in(registry(), path)
+}
+
+/// An encoder being spawned: held from before the spawn until the encoder is
+/// registered, so the interruption sweep waits out that gap instead of finishing
+/// before the encoder is known to it.
+pub struct Starting {
+    registry: &'static Mutex<Registry>,
+}
+
+/// Marks an encoder as starting; drop the guard once it is registered (or failed).
+pub fn starting() -> Starting {
+    starting_in(registry())
+}
+
+fn starting_in(registry: &'static Mutex<Registry>) -> Starting {
+    if let Ok(mut registry) = registry.lock() {
+        registry.starting += 1;
+    }
+    Starting { registry }
+}
+
+impl Drop for Starting {
+    fn drop(&mut self) {
+        if let Ok(mut registry) = self.registry.lock() {
+            registry.starting = registry.starting.saturating_sub(1);
+        }
+    }
+}
+
+/// Whether interruption cleanup has begun: an export that has finished encoding checks
+/// this before renaming its temporary file over the output, so an interruption that
+/// arrived first preserves the existing output.
+static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(Ordering::SeqCst)
 }
 
 fn register_in(registry: &'static Mutex<Registry>, path: &Path) -> Registered {
@@ -87,14 +127,19 @@ fn register_child_in(registry: &'static Mutex<Registry>, pid: u32) -> Registered
 }
 
 impl RegisteredChild {
-    /// Waits for the encoder through `wait`, marking it reaped before the sweep can
-    /// signal its process id again. The sweep, meeting the wait in progress, leaves the
-    /// encoder to finish on its own: its input is already closed by then.
-    pub fn wait<T>(&self, wait: impl FnOnce() -> T) -> T {
-        let mut reaped = self.reaped.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let waited = wait();
-        *reaped = true;
-        waited
+    /// Waits for the encoder, polling so the interruption sweep can still stop it
+    /// during the wait, and marks it reaped the moment the wait collects it.
+    pub fn wait(&self, child: &mut std::process::Child) -> std::io::Result<std::process::ExitStatus> {
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    *self.reaped.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = true;
+                    return Ok(status);
+                }
+                Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(e) => return Err(e),
+            }
+        }
     }
 }
 
@@ -128,6 +173,7 @@ fn remove(paths: &mut Vec<PathBuf>) {
 /// an encoder that was still starting may register or create its file after the first
 /// pass, and on Windows it may hold the file open a moment after being stopped.
 pub fn cleanup_registered() {
+    INTERRUPTED.store(true, Ordering::SeqCst);
     cleanup_in(registry());
 }
 
@@ -150,11 +196,11 @@ fn cleanup_in(registry: &Mutex<Registry>) {
             }
             // Reaped already: its number may belong to another process now.
             Ok(_) => false,
-            // The export is waiting on it; it finishes on its own, then this settles.
+            // Being marked reaped this instant; look again on the next pass.
             Err(_) => true,
         });
         remove(&mut pending);
-        let registry_empty = registry.lock().map(|registry| registry.paths.is_empty() && registry.children.is_empty()).unwrap_or(true);
+        let registry_empty = registry.lock().map(|registry| registry.paths.is_empty() && registry.children.is_empty() && registry.starting == 0).unwrap_or(true);
         if pending.is_empty() && pending_children.is_empty() && registry_empty {
             if !stopped_a_child {
                 return;
@@ -231,12 +277,31 @@ mod tests {
         let _file = register_in(registry, &path);
         let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
         let encoder = register_child_in(registry, child.id());
-        encoder.wait(|| {
-            let _ = child.kill();
-            child.wait().unwrap()
-        });
+        let _ = child.kill();
+        encoder.wait(&mut child).unwrap();
         cleanup_in(registry);
         assert!(!path.exists(), "the temporary file stayed");
+    }
+
+    /// The sweep waits out an encoder that is still starting, then stops it once it
+    /// registers: it cannot finish in the spawn-to-register gap.
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_waits_for_a_starting_encoder() {
+        let registry: &'static Mutex<Registry> = Box::leak(Box::new(Mutex::new(Registry::default())));
+        let starting = starting_in(registry);
+        let sweep = std::thread::spawn(move || cleanup_in(registry));
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        assert!(!sweep.is_finished(), "the sweep finished while an encoder was starting");
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let _encoder = register_child_in(registry, child.id());
+        drop(starting);
+        sweep.join().unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(child.try_wait().unwrap().is_some(), "the encoder kept running");
     }
 
     #[cfg(unix)]
