@@ -1121,6 +1121,11 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
         }
         None => el,
     };
+    // Anything but a merged shape ends the layer's fade run of merged pieces (an empty
+    // symbol between two pieces included), as the HTML player ends it.
+    if !matches!(&el.kind, ElementKind::Shape(s) if s.merge) {
+        lc.fade_run.set(None);
+    }
     let (root_layer, root_el) = cx.root.unwrap_or((layer.id, el.id));
     let xf = layer_xf.mul(&el.transform);
     let fx = el.color.transform();

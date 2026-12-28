@@ -447,6 +447,13 @@ struct Bake<'a> {
     sounds: Vec<Value>,
     sound_ix: HashMap<u64, usize>,
     notes: BTreeMap<&'static str, BTreeSet<u64>>,
+    /// The current run of merged raw pieces at one fade in the layer being baked, as
+    /// (the fade's bits, the run's identity): pieces of a run share an `mg` identity, so the
+    /// player fades them as one group. The identity is computed before the colour effect's
+    /// alpha is rounded for the page, and a run never crosses a layer, a group, or another
+    /// element. Reset with its counter at each layer, so identical frames bake identically.
+    fade_run: Option<(u32, u32)>,
+    next_fade_run: u32,
 }
 
 impl<'a> Bake<'a> {
@@ -538,10 +545,11 @@ impl<'a> Bake<'a> {
 
     /// A shape item: `p` path, `f` paint, `s` stroke `[r, g, b, a, width]`, `k` its style when
     /// not round and solid (`c` cap, `j` join, `ml` miter limit, `d` dash lengths and `o` their
-    /// offset, in local units like the width), `eo` even-odd, `mg` a merged raw piece (a run of
-    /// them at one fade fades as one in the player, as in the evaluator), `m` transform, `c`
+    /// offset, in local units like the width), `eo` even-odd, `mg` the identity of the fade run this piece belongs to (merged raw pieces
+    /// at one fade, or the two items of a filled shape with a variable-width stroke: the
+    /// player fades a run as one group, as the evaluator does), `m` transform, `c`
     /// colour effect.
-    fn shape(&mut self, path: &Arc<Path>, m: &Affine, fx: &ColorTransform, fill: Option<&Paint>, stroke: Option<&anicraft_doc::Stroke>, rule: FillRule, merge: bool) -> Value {
+    fn shape(&mut self, path: &Arc<Path>, m: &Affine, fx: &ColorTransform, fill: Option<&Paint>, stroke: Option<&anicraft_doc::Stroke>, rule: FillRule, merge: Option<u32>) -> Value {
         let mut o = Map::new();
         o.insert("p".into(), json!(self.path(path)));
         if let Some(p) = fill {
@@ -558,8 +566,8 @@ impl<'a> Bake<'a> {
         if rule == FillRule::EvenOdd {
             o.insert("eo".into(), json!(1));
         }
-        if merge {
-            o.insert("mg".into(), json!(1));
+        if let Some(run) = merge {
+            o.insert("mg".into(), json!(run));
         }
         if let Some(m) = matrix(m) {
             o.insert("m".into(), m);
@@ -687,7 +695,11 @@ impl<'a> Bake<'a> {
     /// The items of one element on `layer` at frame `f` (its keyframe starts at `start`).
     fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, out: &mut Vec<Value>) {
         if !el.transform.is_finite() {
+            self.fade_run = None;
             return;
+        }
+        if !matches!(&el.kind, ElementKind::Shape(_)) {
+            self.fade_run = None;
         }
         match &el.kind {
             ElementKind::Shape(s) => {
@@ -696,20 +708,47 @@ impl<'a> Bake<'a> {
                     self.notes.entry(WARPED_BITMAPS).or_default().insert(el.id.0);
                 }
                 let stroke = s.stroke.as_ref().filter(|st| st.width.is_finite() && st.width > 0.0);
+                let profiled = stroke.is_some_and(|st| st.profile.is_some());
+                // The fade run this shape's items belong to, if any: merged pieces at one
+                // fade share a run; a filled drawing object whose variable-width stroke
+                // bakes as a second item gets a run of its own, joining no neighbours.
+                let fade = el.color.transform().alpha_factor().filter(|a| *a < 1.0 - 1e-4);
+                let run = match (fade, s.merge) {
+                    (Some(a), true) => {
+                        let id = match self.fade_run {
+                            Some((bits, id)) if bits == a.to_bits() => id,
+                            _ => {
+                                self.next_fade_run += 1;
+                                self.next_fade_run
+                            }
+                        };
+                        self.fade_run = Some((a.to_bits(), id));
+                        Some(id)
+                    }
+                    (Some(_), false) if profiled && s.fill.is_some() => {
+                        self.fade_run = None;
+                        self.next_fade_run += 1;
+                        Some(self.next_fade_run)
+                    }
+                    _ => {
+                        self.fade_run = None;
+                        None
+                    }
+                };
                 match stroke.filter(|st| st.profile.is_some()) {
                     // A variable-width stroke is the filled outline the renderer fills (its
                     // caps, joins and dashes included).
                     Some(st) => {
                         if let Some(p) = &s.fill {
-                            out.push(self.shape(&s.path, &el.transform, &el.color.transform(), Some(p), None, s.fill_rule, s.merge));
+                            out.push(self.shape(&s.path, &el.transform, &el.color.transform(), Some(p), None, s.fill_rule, run));
                         }
                         let outline = stroke_outline(&s.path, &el.transform, st, crate::TOLERANCE);
                         if !outline.is_empty() {
                             let fill = Paint::Solid(st.color);
-                            out.push(self.shape(&Arc::new(outline), &Affine::IDENTITY, &el.color.transform(), Some(&fill), None, FillRule::NonZero, s.merge));
+                            out.push(self.shape(&Arc::new(outline), &Affine::IDENTITY, &el.color.transform(), Some(&fill), None, FillRule::NonZero, run));
                         }
                     }
-                    None => out.push(self.shape(&s.path, &el.transform, &el.color.transform(), s.fill.as_ref(), stroke, s.fill_rule, s.merge)),
+                    None => out.push(self.shape(&s.path, &el.transform, &el.color.transform(), s.fill.as_ref(), stroke, s.fill_rule, run)),
                 }
             }
             // The camera is the view, not artwork (ADR 0027): it is baked into the layers.
@@ -717,9 +756,13 @@ impl<'a> Bake<'a> {
             // A group's members, placed and coloured by it, as if they stood on its layer (ADR
             // 0073). (A translucent group's members fade one by one here.)
             ElementKind::Group { .. } => {
+                // A fade run never crosses a group's boundary, as in the evaluator. (Nested
+                // groups flatten with the outer one here, as they already did.)
+                self.fade_run = None;
                 for m in anicraft_doc::expand_groups(std::slice::from_ref(&Arc::new(el.clone()))).iter() {
                     self.element(m, layer, f, start, out);
                 }
+                self.fade_run = None;
             }
             ElementKind::Text(t) => match &t.field {
                 Some(f) => {
@@ -731,7 +774,7 @@ impl<'a> Bake<'a> {
                 None if anicraft_doc::any_active_filter(&t.filters) => {
                     let pieces = t.fill_paths();
                     let fill = Paint::Solid(pieces.first().map_or(t.color, |p| p.0));
-                    let mut item = self.shape(&t.outline, &el.transform, &el.color.transform(), Some(&fill), None, FillRule::NonZero, false);
+                    let mut item = self.shape(&t.outline, &el.transform, &el.color.transform(), Some(&fill), None, FillRule::NonZero, None);
                     if let Some(o) = item.as_object_mut() {
                         if pieces.len() > 1 {
                             let pp: Vec<Value> = pieces.iter().map(|(c, _, p)| json!([self.path(p), self.paint(&Paint::Solid(*c))])).collect();
@@ -744,7 +787,7 @@ impl<'a> Bake<'a> {
                 None => {
                     for (color, _, path) in t.fill_paths() {
                         let fill = Paint::Solid(color);
-                        out.push(self.shape(&path, &el.transform, &el.color.transform(), Some(&fill), None, FillRule::NonZero, false));
+                        out.push(self.shape(&path, &el.transform, &el.color.transform(), Some(&fill), None, FillRule::NonZero, None));
                     }
                 }
             },
@@ -892,6 +935,8 @@ impl<'a> Bake<'a> {
                 }
                 let walk = layer.parent.and_then(|p| tl.layer(p)).filter(|g| g.kind == LayerKind::Guide).and_then(|g| guide_walk(g, f));
                 let mut items = Vec::new();
+                self.fade_run = None;
+                self.next_fade_run = 0;
                 let mut any = false;
                 if let Some((start, els)) = evaluate_shown(layer, f, walk.as_ref(), self.doc.stage.fps) {
                     any = !els.is_empty();
@@ -1078,6 +1123,8 @@ pub fn movie(doc: &Document, opts: &HtmlOptions) -> Movie {
         sounds: Vec::new(),
         sound_ix: HashMap::new(),
         notes: BTreeMap::new(),
+        fade_run: None,
+        next_fade_run: 0,
     };
     let scenes = doc.scenes.len();
     let mut timelines = Vec::with_capacity(scenes + used.len());
