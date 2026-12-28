@@ -5532,12 +5532,15 @@ impl App {
             // Strokes still on their way in land before an assistant's edit, as in a frame.
             crate::ink::frame(self, ctx);
             #[cfg(not(target_arch = "wasm32"))]
-            crate::remote::poll(self, ctx);
-            // An edit that lands without a frame refreshes the graphics recovery
+            let ran = crate::remote::poll(self, ctx);
+            // Work that lands without a frame refreshes the graphics recovery
             // snapshot a painted frame would have refreshed, so a device-loss handoff
-            // cannot put an older copy back over this work.
+            // cannot put an older copy back over this work. A call that ran counts
+            // even when the revision stands still: saving under a new name moves
+            // the saved path and clears the unsaved state without an edit, and the
+            // snapshot must follow it to the new file.
             #[cfg(not(target_arch = "wasm32"))]
-            if self.s.revision != revision {
+            if ran || self.s.revision != revision {
                 crate::gpu_watch::prepare_paint(self);
             }
         }
