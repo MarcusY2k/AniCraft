@@ -6609,7 +6609,7 @@ mod pointer_tests {
         let secondary = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
         // The middle of the menu item whose name starts with `name`.
         let find = |nodes: &[(egui::accesskit::NodeId, egui::accesskit::Node)], name: &str| {
-            let item = nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::Button && n.label().is_some_and(|l| l.starts_with(name)));
+            let item = nodes.iter().find(|(_, n)| n.role() == egui::accesskit::Role::MenuItem && n.label().is_some_and(|l| l.starts_with(name)));
             item.and_then(|(_, n)| n.bounds()).map(|b| pos2((b.x0 + b.x1) as f32 * 0.5, (b.y0 + b.y1) as f32 * 0.5))
         };
 
