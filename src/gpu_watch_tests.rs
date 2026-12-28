@@ -347,9 +347,13 @@ fn a_background_save_as_moves_the_recovery_target() {
         crate::remote::start_at(app, ctx, 0, Some(file.clone()));
         let port = crate::remote::port(app).expect("the port is open");
         let save_to = new.clone();
+        let folder = dir.to_path_buf();
         let client = std::thread::spawn(move || {
             let addr = anicraft_cli::control::parse_bridge_target(&port.to_string()).unwrap();
-            let mut bridge = anicraft_cli::control::Bridge::with_token_file(addr, Some(file));
+            // An assistant may only save inside its automation folders (ADR 0124):
+            // without roots the call is refused and the path never moves.
+            let roots = anicraft_engine::access::Roots::new(std::slice::from_ref(&folder), Some(&folder)).unwrap();
+            let mut bridge = anicraft_cli::control::Bridge::with_token_file(addr, Some(file)).with_roots(&roots).unwrap();
             bridge.call_tool("anicraft_run", &json!({"command": "file.save_as", "params": {"path": save_to, "confirm": true}}))
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
@@ -357,8 +361,8 @@ fn a_background_save_as_moves_the_recovery_target() {
             app.background_tick(ctx);
             std::thread::sleep(std::time::Duration::from_millis(2));
         }
-        let saved = client.join().unwrap();
-        assert!(saved.is_ok(), "{saved:?}");
+        let saved = client.join().unwrap().expect("the call answered");
+        assert_eq!(saved["isError"], false, "{saved}");
         assert_eq!(app.s.path.as_ref(), Some(&new), "the document now lives in the new file");
         assert_eq!(app.s.revision, revision, "saving is not an edit: the revision stands still");
         assert_eq!(handoff().files, std::slice::from_ref(&new), "the handoff reopens the new file, not the old one");
