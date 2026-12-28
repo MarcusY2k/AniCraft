@@ -1475,6 +1475,10 @@ mod tests {
         crate::theme::apply_palette(&Context::default(), Palette::Graphite);
     }
 
+    fn release_escape() -> Event {
+        Event::Key { key: Key::Escape, physical_key: None, pressed: false, repeat: false, modifiers: Modifiers::NONE }
+    }
+
     #[test]
     fn stagger_escape_dismisses_padding_popup_before_the_preview() {
         let (mut app, ctx, _) = selected();
@@ -1486,6 +1490,10 @@ mod tests {
         frame(&ctx, &mut app, vec![key(Key::Escape)]);
         assert!(!egui::Popup::is_any_open(&ctx));
         assert!(app.stagger.is_some());
+        // Holding Escape must not also cancel the preview. Only a fresh press does.
+        frame(&ctx, &mut app, vec![key(Key::Escape)]);
+        assert!(app.stagger.is_some());
+        frame(&ctx, &mut app, vec![release_escape()]);
         frame(&ctx, &mut app, vec![key(Key::Escape)]);
         assert!(app.stagger.is_none());
         assert_eq!(app.s.state, state);
@@ -1504,6 +1512,7 @@ mod tests {
         assert_eq!(app.frame_sel, sel);
         assert_eq!(app.s.state, state);
 
+        frame(&ctx, &mut app, vec![release_escape()]);
         app.invoke(COMMAND);
         app.stagger.as_mut().expect("draft").viewport = Some(ViewportId::from_hash_of("native Timeline"));
         app.path_pick = Some(ElementId(42));
