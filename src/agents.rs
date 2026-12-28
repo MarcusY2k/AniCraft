@@ -38,6 +38,9 @@ pub struct Agents {
     /// a damaged file turns the consent off, so gating the reason on agents being allowed would
     /// hide exactly the case that needs it.
     settings_problem: Option<String>,
+    /// The settings problem last noted on the link, so repairing the file clears that note (and
+    /// only that note) instead of leaving the status bar claiming the file is still damaged.
+    noted_settings_problem: Option<String>,
 }
 
 impl Agents {
@@ -56,6 +59,7 @@ impl Agents {
             roots: None,
             default_folder: craft_control::agents::default_folder(cli_agents::APP_NAME),
             settings_problem: None,
+            noted_settings_problem: None,
         }
     }
 
@@ -125,10 +129,22 @@ impl Agents {
         // A damaged settings file keeps agents out, so `allowed` is false exactly when there is
         // a problem to report: note it either way, or the status bar shows no reason. Another
         // problem the link already reports (a token file, the agent folders) stands.
-        if let Some(problem) = &self.settings_problem
-            && matches!(self.link.status().problem, None | Some(LinkProblem::NotAllowed))
-        {
-            self.link.note(LinkProblem::App(problem.clone()));
+        match &self.settings_problem {
+            Some(problem) if matches!(self.link.status().problem, None | Some(LinkProblem::NotAllowed)) => {
+                self.link.note(LinkProblem::App(problem.clone()));
+                self.noted_settings_problem = Some(problem.clone());
+            }
+            // The file was repaired (a save that fixed it): clear the note it left, which an
+            // unchanged sync would otherwise keep, without clearing an unrelated problem. While
+            // agents are allowed the link's own sync clears it as the server starts.
+            None if !allowed => {
+                if let Some(noted) = self.noted_settings_problem.take()
+                    && self.link.status().problem.as_ref() == Some(&LinkProblem::App(noted))
+                {
+                    self.link.note(LinkProblem::NotAllowed);
+                }
+            }
+            _ => {}
         }
         if !update.changed {
             return;
@@ -215,6 +231,27 @@ mod tests {
         let problem = agents.status().problem.as_ref().expect("the status bar has no reason to show");
         assert!(matches!(problem, LinkProblem::App(_)), "the reason is filtered out of the status bar: {problem:?}");
         assert!(problem.to_string().contains(cli_agents::SETTINGS_FILE), "the reason does not name the file: {problem}");
+
+        // Repairing the file while agents stay off clears the reason: saving the consent off
+        // fixes a `connectAgents` of the wrong kind, and the next sync must not keep claiming
+        // the repaired file is damaged.
+        std::fs::write(dir.join(cli_agents::SETTINGS_FILE), r#"{"connectAgents": "yes"}"#).unwrap();
+        let saved = cli_agents::read_saved(&dir);
+        assert!(saved.problem.is_some() && !saved.allows(), "{saved:?}");
+        let mut agents = Agents::new(Some(dir.clone()), AgentSwitch::fixed(false, false), saved.settings);
+        agents.connect_agents = saved.connect_agents;
+        agents.settings_problem = saved.problem;
+        agents.sync(&ctx);
+        assert!(matches!(agents.status().problem, Some(LinkProblem::App(_))), "{:?}", agents.status().problem);
+        agents.set_connect_agents(false).unwrap();
+        agents.sync(&ctx);
+        agents.sync(&ctx);
+        assert!(agents.status().port.is_none(), "agents connect after the consent was saved off");
+        assert!(
+            matches!(agents.status().problem, None | Some(LinkProblem::NotAllowed)),
+            "the repaired file still reports a problem: {:?}",
+            agents.status().problem
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
