@@ -5,6 +5,11 @@
 * **Break Apart keeps a faded shape's look.** Breaking apart a half-transparent instance whose
   artwork is a filled, stroked shape no longer changes how it looks: the shape now fades as one,
   so where its stroke lies over its fill the two no longer show through each other.
+* **Find Next from the Find field, panels reopening where they were, and the zoom field
+  selecting its number** (#1094). **F3** and **Shift+F3** now step through the results while
+  the cursor is in the Find field, instead of doing nothing there. A panel that was alone in
+  its dock group reopens in a group of its own where it was, instead of as a tab of the next
+  group. Clicking the zoom field selects the number already there, so typing replaces it.
 
 ## 0.4.0 (2026-12-28)
 
