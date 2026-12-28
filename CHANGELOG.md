@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+* **Ctrl-C during a CLI video export no longer leaves a hidden temporary file** (#1097).
+  Interrupting `anicraft-cli` while it exports video (or ending it with a termination
+  signal) removes the `.anicraft-video-…` file beside the output, and the process still
+  exits as interrupted.
+
 ## 0.4.0 (2026-12-28)
 
 * **Selecting a frame selects its artwork for Edit Multiple Frames** (#1025, #1077). Clicking a

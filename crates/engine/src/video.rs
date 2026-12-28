@@ -600,7 +600,7 @@ pub fn prepare(req: &Request, job: Option<&Control>) -> Result<Prepared> {
 }
 
 /// A file in the temp folder, removed when dropped.
-struct TempFile(PathBuf);
+struct TempFile(PathBuf, crate::temp_files::Registered);
 
 impl Drop for TempFile {
     fn drop(&mut self) {
@@ -612,7 +612,8 @@ impl Drop for TempFile {
 /// ffmpeg writes it as a 44.1 kHz stereo 16-bit WAV, which AniCraft's own reader takes.
 fn audio(ffmpeg: &OsStr, path: &Path, start: f64, seconds: f64) -> std::result::Result<Sound, String> {
     let path = &crate::access::for_program(path, crate::access::Access::Read).map_err(|e| e.to_string())?;
-    let tmp = TempFile(std::env::temp_dir().join(format!("anicraft-video-{}-{}.wav", std::process::id(), crate::vfs::random_suffix())));
+    let tmp_path = std::env::temp_dir().join(format!("anicraft-video-{}-{}.wav", std::process::id(), crate::vfs::random_suffix()));
+    let tmp = TempFile(tmp_path.clone(), crate::temp_files::register(&tmp_path));
     let mut c = command(ffmpeg);
     c.args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"]);
     if start > 0.0 {

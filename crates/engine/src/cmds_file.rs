@@ -919,6 +919,9 @@ fn export_video(s: &mut Session, p: &Value) -> Result<Value> {
     let tmp_name = format!(".anicraft-video-{}-{}.{ext}", std::process::id(), crate::vfs::random_suffix());
     let tmp = path.parent().map_or_else(|| PathBuf::from(&tmp_name), |d| d.join(&tmp_name));
     let tmp = crate::access::for_program(&tmp, crate::access::Access::Write)?;
+    // Registered while it may exist, so an interrupted CLI removes it instead of leaving
+    // the hidden file beside the output (#1097).
+    let _tmp_registered = crate::temp_files::register(&tmp);
     let size = format!("{w}x{h}");
     let rate = format!("{fps}");
     // The soundtrack (when the movie has sounds) goes to ffmpeg as a WAV beside the frames.

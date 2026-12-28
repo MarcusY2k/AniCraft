@@ -581,7 +581,7 @@ pub(crate) fn soundtrack(s: &Session, first: u32, last: u32, rate: u32) -> (Vec<
 }
 
 /// A soundtrack WAV in the temp folder (for ffmpeg), removed when dropped.
-pub(crate) struct TempTrack(pub PathBuf, crate::access::Own);
+pub(crate) struct TempTrack(pub PathBuf, crate::access::Own, crate::temp_files::Registered);
 
 impl Drop for TempTrack {
     fn drop(&mut self) {
@@ -595,7 +595,7 @@ pub(crate) fn temp_track(s: &Session, first: u32, last: u32) -> Result<TempTrack
     let file = std::env::temp_dir().join(format!("anicraft-track-{}-{}.wav", std::process::id(), crate::vfs::random_suffix()));
     // AniCraft's own file: allowed whatever the automation roots are (ADR 0124).
     let own = crate::access::own(&file);
-    let track = TempTrack(file, own);
+    let track = TempTrack(file.clone(), own, crate::temp_files::register(&file));
     let (voices, a, b) = soundtrack(s, first, last, RATE);
     write_mix(&track.0, &voices, RATE, a, b, wav::Bits::Int16)?;
     Ok(track)
