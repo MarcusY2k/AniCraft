@@ -180,6 +180,11 @@ impl Widget for Action {
         let available = (ui.available_width() - 2. * pad.x).max(1.);
         let text = self.label.into_galley(ui, Some(TextWrapMode::Extend), available, if self.small { TextStyle::Small } else { TextStyle::Button });
         let mut size = text.size() + 2. * pad;
+        // A compact floating header reserves space for its menu. Give Craft
+        // the bounded face so it elides the text and keeps the full name.
+        if !menu && ui.wrap_mode() == TextWrapMode::Truncate {
+            size.x = size.x.min(ui.available_width());
+        }
         if !self.small {
             size.y = size.y.max(ui.spacing().interact_size.y);
         }
