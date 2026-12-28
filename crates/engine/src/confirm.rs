@@ -123,6 +123,9 @@ pub(crate) fn document_guard(s: &Session, id: &str, p: &Value) -> Result<()> {
 /// [`document_guard`] for destinations already named: a plug-in export the desktop runs on
 /// its worker, which never passes through the command dispatcher.
 pub(crate) fn guard_destinations(s: &Session, files: &[PathBuf]) -> Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
     // The document's own file, and for an imported document the file (or XFL folder) it came
     // from: neither is an export destination.
     let mut protected: Vec<&Path> = Vec::new();

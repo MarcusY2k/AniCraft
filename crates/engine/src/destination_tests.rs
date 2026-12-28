@@ -155,8 +155,10 @@ fn a_plugin_export_destination_is_trimmed_before_it_is_checked() {
     let before = std::fs::read(&doc).unwrap();
     // The command dispatcher and the desktop's own planning both refuse the trimmed name.
     let p = json!({"format": "nope", "path": format!(" {} ", text(&doc)), "confirm": true});
-    assert!(matches!(s.execute("file.export_plugin", &p), Err(EngineError::State(_))));
-    assert!(matches!(crate::plugin_export::plan(&s, &p), Err(EngineError::State(_))));
+    let err = s.execute("file.export_plugin", &p).unwrap_err();
+    assert!(err.to_string().contains("never replaces the document"), "{err}");
+    let err = crate::plugin_export::plan(&s, &p).unwrap_err();
+    assert!(err.to_string().contains("never replaces the document"), "{err}");
     assert_eq!(std::fs::read(&doc).unwrap(), before);
     let _ = std::fs::remove_dir_all(&dir);
 }
