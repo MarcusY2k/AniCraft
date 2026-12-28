@@ -550,7 +550,8 @@ impl<'a> Bake<'a> {
     /// run this piece belongs to (merged raw pieces at one fade, or the two items of a filled
     /// shape with a variable-width stroke: the player fades a run as one group, as the
     /// evaluator does), `m` transform, `c` colour effect.
-    fn shape(&mut self, path: &Arc<Path>, m: &Affine, fx: &ColorTransform, fill: Option<&Paint>, stroke: Option<&anicraft_doc::Stroke>, rule: FillRule, merge: Option<u32>) -> Value {
+    fn shape(&mut self, path: &Arc<Path>, m: &Affine, fx: &ColorTransform, paint: (Option<&Paint>, Option<&anicraft_doc::Stroke>, FillRule, Option<u32>)) -> Value {
+        let (fill, stroke, rule, merge) = paint;
         let mut o = Map::new();
         o.insert("p".into(), json!(self.path(path)));
         if let Some(p) = fill {
@@ -698,7 +699,7 @@ impl<'a> Bake<'a> {
     /// around it (`el` is already placed in them), carries an alpha offset. Offsets that cancel
     /// out when composed read as zero, as the evaluator's composed colour does; only a nonzero
     /// offset on the element itself or the composed colour keeps its paints apart.
-    fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, out: &mut Vec<Value>, alpha_offset: bool, depth: usize) {
+    fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, out: &mut Vec<Value>, (alpha_offset, depth): (bool, usize)) {
         if !el.transform.is_finite() {
             return;
         }
@@ -753,15 +754,15 @@ impl<'a> Bake<'a> {
                     // caps, joins and dashes included).
                     Some(st) => {
                         if let Some(p) = &s.fill {
-                            out.push(self.shape(&s.path, &el.transform, &el.color.transform(), Some(p), None, s.fill_rule, run));
+                            out.push(self.shape(&s.path, &el.transform, &el.color.transform(), (Some(p), None, s.fill_rule, run)));
                         }
                         let outline = stroke_outline(&s.path, &el.transform, st, crate::TOLERANCE);
                         if !outline.is_empty() {
                             let fill = Paint::Solid(st.color);
-                            out.push(self.shape(&Arc::new(outline), &Affine::IDENTITY, &el.color.transform(), Some(&fill), None, FillRule::NonZero, run));
+                            out.push(self.shape(&Arc::new(outline), &Affine::IDENTITY, &el.color.transform(), (Some(&fill), None, FillRule::NonZero, run)));
                         }
                     }
-                    None => out.push(self.shape(&s.path, &el.transform, &el.color.transform(), s.fill.as_ref(), stroke, s.fill_rule, run)),
+                    None => out.push(self.shape(&s.path, &el.transform, &el.color.transform(), (s.fill.as_ref(), stroke, s.fill_rule, run))),
                 }
             }
             // The camera is the view, not artwork (ADR 0027): it is baked into the layers.
@@ -780,7 +781,7 @@ impl<'a> Bake<'a> {
                         let mut placed = (*m).clone();
                         placed.transform = el.transform.mul(&m.transform);
                         placed.color = el.color.nested(&m.color);
-                        self.element(&placed, layer, f, start, out, offset, depth + 1);
+                        self.element(&placed, layer, f, start, out, (offset, depth + 1));
                     }
                 }
             }
@@ -794,7 +795,7 @@ impl<'a> Bake<'a> {
                 None if anicraft_doc::any_active_filter(&t.filters) => {
                     let pieces = t.fill_paths();
                     let fill = Paint::Solid(pieces.first().map_or(t.color, |p| p.0));
-                    let mut item = self.shape(&t.outline, &el.transform, &el.color.transform(), Some(&fill), None, FillRule::NonZero, None);
+                    let mut item = self.shape(&t.outline, &el.transform, &el.color.transform(), (Some(&fill), None, FillRule::NonZero, None));
                     if let Some(o) = item.as_object_mut() {
                         if pieces.len() > 1 {
                             let pp: Vec<Value> = pieces.iter().map(|(c, _, p)| json!([self.path(p), self.paint(&Paint::Solid(*c))])).collect();
@@ -807,7 +808,7 @@ impl<'a> Bake<'a> {
                 None => {
                     for (color, _, path) in t.fill_paths() {
                         let fill = Paint::Solid(color);
-                        out.push(self.shape(&path, &el.transform, &el.color.transform(), Some(&fill), None, FillRule::NonZero, None));
+                        out.push(self.shape(&path, &el.transform, &el.color.transform(), (Some(&fill), None, FillRule::NonZero, None)));
                     }
                 }
             },
@@ -961,7 +962,7 @@ impl<'a> Bake<'a> {
                 if let Some((start, els)) = evaluate_shown(layer, f, walk.as_ref(), self.doc.stage.fps) {
                     any = !els.is_empty();
                     for el in els.iter() {
-                        self.element(el, layer, f, start, &mut items, el.color.transform().add[3] != 0.0, 0);
+                        self.element(el, layer, f, start, &mut items, (el.color.transform().add[3] != 0.0, 0));
                     }
                 }
                 // (A layer drawn as a group stays when it has elements, drawing or not: it is
