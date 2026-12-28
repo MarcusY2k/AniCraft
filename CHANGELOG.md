@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* **AI agents and autosave keep working while the window is covered** (#1096). With AniCraft
+  behind another window, an agent's edit no longer waits out its 60 seconds and fails
+  unapplied, and a recovery copy that falls due while the window is covered, minimized or in
+  the background is still written, so a crash then no longer loses work autosave should have
+  protected. Only painting waits for the window to be shown again.
+
 ## 0.4.0 (2026-12-28)
 
 * **Selecting a frame selects its artwork for Edit Multiple Frames** (#1025, #1077). Clicking a

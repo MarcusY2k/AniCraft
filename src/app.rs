@@ -5440,6 +5440,16 @@ impl eframe::App for App {
         }
     }
 
+    /// Work that must not wait for the window to be shown: an assistant's calls and the
+    /// autosave clock. eframe calls this before every frame, and on its own while the window
+    /// is covered, minimized or otherwise not painting but a repaint was asked for (#1096):
+    /// an agent's edit used to wait out its 60 seconds unapplied behind another window, and
+    /// a recovery copy that fell due then was never written. The frame repeats both calls,
+    /// so an edit made by hand is still autosaved from the frame that made it.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.background_tick(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         #[cfg(not(target_arch = "wasm32"))]
         if frame.wgpu_render_state().is_some() {
@@ -5474,6 +5484,16 @@ impl eframe::App for App {
 }
 
 impl App {
+    /// The work [`eframe::App::logic`] runs with or without a frame (#1096): waiting brush
+    /// strokes land, an assistant's calls run, and autosave keeps its clock.
+    pub(crate) fn background_tick(&mut self, ctx: &egui::Context) {
+        // Strokes still on their way in land before an assistant's edit, as in a frame.
+        crate::ink::frame(self, ctx);
+        #[cfg(not(target_arch = "wasm32"))]
+        crate::remote::poll(self, ctx);
+        autosave::tick(self, ctx);
+    }
+
     /// Shows `p` on the stage while the pointer rests on its swatch (#436): set each frame by
     /// the picker it is in, dropped the first frame nobody sets it. Never an edit.
     pub(crate) fn preview_paint(&mut self, p: anicraft_engine::paint_preview::PaintPreview) {

@@ -415,6 +415,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// With the window covered no frame is painted, but eframe still runs the app's logic
+    /// when a repaint was asked for: an assistant's edit lands through that alone, instead
+    /// of waiting out its 60 seconds unapplied (#1096).
+    #[test]
+    fn an_edit_lands_through_the_background_tick_without_a_frame() {
+        let dir = folder("covered");
+        let file = dir.join("control.json");
+        let ctx = egui::Context::default();
+        let mut app = crate::app::App::with_context(&ctx, anicraft_engine::Session::default(), Some(PathBuf::from("unused.png")));
+        super::start_at(&mut app, &ctx, 0, Some(file.clone()));
+        let port = super::port(&app).expect("the port is open");
+        let before = app.s.revision;
+        let client = std::thread::spawn(move || {
+            let addr = anicraft_cli::control::parse_bridge_target(&port.to_string()).unwrap();
+            let mut bridge = anicraft_cli::control::Bridge::with_token_file(addr, Some(file));
+            bridge.call_tool("anicraft_run", &serde_json::json!({"command": "draw.rect", "params": {"x": 10, "y": 10, "w": 40, "h": 30}}))
+        });
+        // Only the logic tick runs, as while the window is covered: no frame is drawn.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while !client.is_finished() && std::time::Instant::now() < deadline {
+            app.background_tick(&ctx);
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        let edit = client.join().unwrap();
+        assert!(edit.is_ok(), "{edit:?}");
+        assert!(app.s.revision > before, "the rectangle is in the document");
+        super::finish(&mut app);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// An agent's edit still queued (a drag held it back) when the switch turns agents off is
     /// refused unrun; a control port's call queued with it still runs.
     #[test]
