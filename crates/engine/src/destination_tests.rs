@@ -2,7 +2,9 @@
 //! hard link), a sprite sheet is a PNG with its frame map beside it, and Publish names and asks
 //! about the files it writes one by one.
 
-use crate::publish::{Control, Publisher, Status, plan};
+use crate::publish::plan;
+#[cfg(unix)]
+use crate::publish::{Control, Publisher, Status};
 use crate::{EngineError, Session};
 use anicraft_doc::sample;
 use serde_json::json;
@@ -229,5 +231,21 @@ fn publish_clashes_see_through_a_linked_folder() {
     p.png.output = "out/{name}.png".into();
     let err = plan(&doc, Some(&dir.join("walk.anicraft")), None).unwrap_err();
     assert!(err.contains("walk.png"), "{err}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_hard_link_to_a_file_inside_an_xfl_package_is_the_document() {
+    let dir = temp("xflpackage");
+    let package = dir.join("walk");
+    std::fs::create_dir_all(&package).unwrap();
+    std::fs::write(package.join("DOMDocument.xml"), b"<DOMDocument/>").unwrap();
+    std::fs::hard_link(package.join("DOMDocument.xml"), dir.join("preview.png")).unwrap();
+    let mut s = Session::new(sample::demo());
+    s.imported = Some(crate::cmds_file::Import::of(&package));
+    let err = s.execute("file.export_png", &json!({"path": text(&dir.join("preview.png")), "confirm": true})).unwrap_err();
+    assert!(err.to_string().contains("never replaces the document"), "{err}");
+    assert_eq!(std::fs::read(package.join("DOMDocument.xml")).unwrap(), b"<DOMDocument/>");
     let _ = std::fs::remove_dir_all(&dir);
 }

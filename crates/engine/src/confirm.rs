@@ -149,10 +149,10 @@ pub(crate) fn guard_destinations(s: &Session, files: &[PathBuf]) -> Result<()> {
         for (doc, doc_keys) in protected.iter().zip(&protected_keys) {
             let inside_package = std::fs::metadata(doc).is_ok_and(|m| m.is_dir())
                 && std::fs::symlink_metadata(f).is_ok()
-                && match (crate::vfs::resolved(f), crate::vfs::resolved(doc)) {
+                && (match (crate::vfs::resolved(f), crate::vfs::resolved(doc)) {
                     (Some(f), Some(doc)) => f != doc && f.starts_with(&doc),
                     _ => false,
-                };
+                } || package_holds(doc, &keys));
             if same_name(f, doc) || keys.iter().any(|k| doc_keys.contains(k)) || inside_package {
                 let name = doc.file_name().map_or_else(|| doc.display().to_string(), |n| n.to_string_lossy().into_owned());
                 return Err(EngineError::State(format!(
@@ -163,6 +163,36 @@ pub(crate) fn guard_destinations(s: &Session, files: &[PathBuf]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// Whether an XFL package folder holds a file with one of `keys`: a hard link outside the
+/// folder to a file inside it is that file, wherever it is named. Bounded, and linked
+/// folders inside the package are not followed.
+#[cfg(unix)]
+fn package_holds(package: &Path, keys: &[crate::vfs::IdentityKey]) -> bool {
+    let mut stack = vec![package.to_path_buf()];
+    let mut seen = 0usize;
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen > 100_000 {
+                return false;
+            }
+            let path = entry.path();
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                stack.push(path);
+            } else if crate::vfs::identity_keys_own(&path).iter().any(|k| keys.contains(k)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+#[cfg(not(unix))]
+fn package_holds(_: &Path, _: &[crate::vfs::IdentityKey]) -> bool {
+    false
 }
 
 /// The confirmation `id` with `p` needs right now, if any.
