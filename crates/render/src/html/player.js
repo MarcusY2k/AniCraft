@@ -393,11 +393,12 @@ var AniCraft = (function () {
       // Text with filters draws in a group of its own, as a movie clip does (eval.rs, ADR
       // 0099): the group fades at the text's alpha and its items keep the rest of the effect.
       // (Mask artwork takes neither.) A filled, stroked shape below full opacity fades as
-      // one too, as in eval.rs, so its stroke doesn't show the fill through it; consecutive
-      // merged raw pieces sharing an `mg` run identity share that group.
+      // one too, as in eval.rs, so its stroke doesn't show the fill through it. The exporter
+      // marks such shapes (and merged raw pieces sharing a run) with an `mg` identity,
+      // decided before the colour effect is rounded for the page.
       const filters = masks === null && Array.isArray(e.fx) && e.fx.length ? e.fx : null;
       const shapeFade = fx[7] === 0 ? Math.min(Math.max(fx[3], 0), 1) : 1;
-      const fadedShape = !e.tf && !filters && masks === null && shapeFade < 1 - 1e-4 && ((e.f !== undefined && e.s) || e.mg !== undefined);
+      const fadedShape = !e.tf && !filters && masks === null && e.mg !== undefined;
       let color = concat(cx.c, fx), group = cx.group;
       if (filters) {
         endRun(run, dl, v);

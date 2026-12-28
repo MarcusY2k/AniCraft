@@ -710,8 +710,10 @@ impl<'a> Bake<'a> {
                 let stroke = s.stroke.as_ref().filter(|st| st.width.is_finite() && st.width > 0.0);
                 let profiled = stroke.is_some_and(|st| st.profile.is_some());
                 // The fade run this shape's items belong to, if any: merged pieces at one
-                // fade share a run; a filled drawing object whose variable-width stroke
-                // bakes as a second item gets a run of its own, joining no neighbours.
+                // fade share a run; a filled, stroked drawing object gets a run of its own
+                // (its variable-width stroke may bake as a second item), joining no
+                // neighbours. Eligibility is decided here, before the colour effect's alpha
+                // offset is rounded for the page, so the player never infers it.
                 let fade = el.color.transform().alpha_factor().filter(|a| *a < 1.0 - 1e-4);
                 let run = match (fade, s.merge) {
                     (Some(a), true) => {
@@ -725,7 +727,7 @@ impl<'a> Bake<'a> {
                         self.fade_run = Some((a.to_bits(), id));
                         Some(id)
                     }
-                    (Some(_), false) if profiled && s.fill.is_some() => {
+                    (Some(_), false) if s.fill.is_some() && stroke.is_some() => {
                         self.fade_run = None;
                         self.next_fade_run += 1;
                         Some(self.next_fade_run)
