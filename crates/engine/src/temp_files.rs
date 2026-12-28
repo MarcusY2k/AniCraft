@@ -28,20 +28,27 @@ fn registry() -> &'static Mutex<Registry> {
 /// A registered temporary file: registered while the guard lives, which is while the file
 /// may exist. Dropping the guard only unregisters; removing the file stays the export's own
 /// success and failure paths.
-pub struct Registered(PathBuf);
+pub struct Registered {
+    path: PathBuf,
+    registry: &'static Mutex<Registry>,
+}
 
 /// Registers `path` for removal if the process is interrupted.
 pub fn register(path: &Path) -> Registered {
-    if let Ok(mut registry) = registry().lock() {
+    register_in(registry(), path)
+}
+
+fn register_in(registry: &'static Mutex<Registry>, path: &Path) -> Registered {
+    if let Ok(mut registry) = registry.lock() {
         registry.paths.push(path.to_path_buf());
     }
-    Registered(path.to_path_buf())
+    Registered { path: path.to_path_buf(), registry }
 }
 
 impl Drop for Registered {
     fn drop(&mut self) {
-        if let Ok(mut registry) = registry().lock()
-            && let Some(i) = registry.paths.iter().position(|p| p == &self.0)
+        if let Ok(mut registry) = self.registry.lock()
+            && let Some(i) = registry.paths.iter().position(|p| p == &self.path)
         {
             registry.paths.remove(i);
         }
@@ -90,18 +97,22 @@ fn remove(paths: &mut Vec<PathBuf>) {
 /// an encoder that was still starting may register or create its file after the first
 /// pass, and on Windows it may hold the file open a moment after being stopped.
 pub fn cleanup_registered() {
+    cleanup_in(registry());
+}
+
+fn cleanup_in(registry: &Mutex<Registry>) {
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
     let mut pending: Vec<PathBuf> = Vec::new();
     let mut stopped_a_child = false;
     loop {
-        let (paths, children) = registry().lock().map(|mut registry| (std::mem::take(&mut registry.paths), std::mem::take(&mut registry.children))).unwrap_or_default();
+        let (paths, children) = registry.lock().map(|mut registry| (std::mem::take(&mut registry.paths), std::mem::take(&mut registry.children))).unwrap_or_default();
         pending.extend(paths);
         for pid in children {
             stop_child(pid);
             stopped_a_child = true;
         }
         remove(&mut pending);
-        let registry_empty = registry().lock().map(|registry| registry.paths.is_empty() && registry.children.is_empty()).unwrap_or(true);
+        let registry_empty = registry.lock().map(|registry| registry.paths.is_empty() && registry.children.is_empty()).unwrap_or(true);
         if pending.is_empty() && registry_empty {
             if !stopped_a_child {
                 return;
@@ -145,6 +156,26 @@ mod tests {
         assert!(paths.is_empty() && !gone.exists());
         assert!(kept.exists());
         let _ = std::fs::remove_file(kept);
+    }
+
+    /// The whole sweep, on a registry of its own so other tests' exports are untouched:
+    /// the encoder is stopped and its file removed.
+    #[cfg(unix)]
+    #[test]
+    fn cleanup_stops_the_encoder_and_removes_its_file() {
+        let registry: &'static Mutex<Registry> = Box::leak(Box::new(Mutex::new(Registry::default())));
+        let path = temp("sweep");
+        std::fs::write(&path, b"partial").unwrap();
+        let _file = register_in(registry, &path);
+        let mut child = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+        let _encoder = register_child_in(registry, child.id());
+        cleanup_in(registry);
+        assert!(!path.exists(), "the temporary file stayed");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while child.try_wait().unwrap().is_none() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(child.try_wait().unwrap().is_some(), "the encoder kept running");
     }
 
     #[cfg(unix)]
