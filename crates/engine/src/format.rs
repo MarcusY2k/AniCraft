@@ -362,10 +362,14 @@ fn save_target(path: &std::path::Path) -> Result<std::path::PathBuf, EngineError
         return Ok(path.to_path_buf());
     }
     let mut target = path.to_path_buf();
-    // The same bound the operating system puts on following links.
+    // The same bound the operating system puts on following links: forty traversals, and the
+    // path they land on may still be the file itself.
     for _ in 0..40 {
         let Ok(link) = std::fs::read_link(&target) else { return Ok(target) };
         target = if link.is_absolute() { link } else { target.parent().map_or_else(|| link.clone(), |dir| dir.join(&link)) };
+    }
+    if std::fs::read_link(&target).is_err() {
+        return Ok(target);
     }
     Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is a loop of symbolic links", path.display())).into())
 }
@@ -433,6 +437,15 @@ mod tests {
         assert_eq!(load(&target).unwrap(), d, "the target holds the saved document");
         let left: Vec<_> = std::fs::read_dir(dir.join("real")).unwrap().flatten().map(|e| e.file_name()).collect();
         assert_eq!(left.len(), 1, "no temporary file is left beside the target: {left:?}");
+        // A chain as long as the operating system follows still saves through to its target.
+        std::fs::create_dir_all(dir.join("chain")).unwrap();
+        std::os::unix::fs::symlink("../real/walk.anicraft", dir.join("chain").join("l40.anicraft")).unwrap();
+        for n in (1..40).rev() {
+            std::os::unix::fs::symlink(format!("l{}.anicraft", n + 1), dir.join("chain").join(format!("l{n}.anicraft"))).unwrap();
+        }
+        save(&d, &dir.join("chain").join("l1.anicraft")).unwrap();
+        assert!(dir.join("chain").join("l1.anicraft").symlink_metadata().unwrap().file_type().is_symlink(), "the chain's first link was replaced");
+        assert_eq!(load(&target).unwrap(), d, "the target holds the document saved through the chain");
         std::fs::remove_dir_all(&dir).ok();
     }
 
