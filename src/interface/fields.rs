@@ -190,6 +190,13 @@ impl<'a> Input<'a> {
         self.salt = Some(egui::IdSalt::new(salt));
         self
     }
+    /// Give the editor the keyboard as it opens, before Craft processes the first edit.
+    pub fn focus_once(mut self, pending: bool) -> Self {
+        if pending {
+            self.field = self.field.request_focus(craft::ui::runtime::focus::FocusRequest::Take);
+        }
+        self
+    }
     pub fn name(mut self, name: &str) -> Self {
         self.field = self.field.label(name.to_owned());
         self

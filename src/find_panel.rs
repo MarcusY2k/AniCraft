@@ -270,17 +270,14 @@ fn query_rows(app: &mut App, ui: &mut egui::Ui) -> bool {
     match app.find.kind {
         Kind::Text => {
             row(ui, tr!("Find"), &mut |ui| {
-                let r = ui.add(crate::interface::Input::new(&mut app.find.text).desired_width(w).hint_text(tr!("Text to find")).name(tr!("Text to find")));
-                if app.find.focus {
-                    crate::interface::focus(&r);
-                    app.find.focus = false;
-                }
-                app.find.in_field |= r.has_focus();
+                let r = ui.add(crate::interface::Input::new(&mut app.find.text).desired_width(w).hint_text(tr!("Text to find")).name(tr!("Text to find")).focus_once(app.find.focus));
+                app.find.in_field = craft::ui::runtime::focus::is_focused(&r.ctx, r.id);
+                app.find.focus &= !app.find.in_field;
                 enter |= crate::interface::entered(&r);
             });
             row(ui, tr!("Replace with"), &mut |ui| {
                 let r = ui.add(crate::interface::Input::new(&mut app.find.with).desired_width(w).hint_text(if app.find.opts.regex { tr!("$1 puts back a group") } else { tr!("Replacement text") })).named(tr!("Replace with"));
-                app.find.in_field |= r.has_focus();
+                app.find.in_field |= craft::ui::runtime::focus::is_focused(&r.ctx, r.id);
             });
         }
         Kind::Font => {
@@ -537,6 +534,20 @@ mod tests {
     }
 
     #[test]
+    fn find_takes_typing_without_a_click() {
+        let ctx = egui::Context::default();
+        let mut app = App::with_context(&ctx, anicraft_engine::Session::default(), Some("unused.png".into()));
+        frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+        open(&mut app);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+        }
+        frame(&ctx, &mut app, vec![Event::Text("ba".into())], Modifiers::NONE);
+        frame(&ctx, &mut app, vec![Event::Text("ll".into())], Modifiers::NONE);
+        assert_eq!(app.find.text, "ball", "typing reaches the field and keeps the previous edit");
+    }
+
+    #[test]
     fn find_next_and_previous_work_from_the_find_field() {
         let ctx = egui::Context::default();
         let session = anicraft_engine::Session::new(anicraft_engine::doc::sample::demo());
@@ -552,6 +563,7 @@ mod tests {
             frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
         }
         assert!(ctx.text_edit_focused(), "the cursor is in the Find field");
+        assert!(app.find.in_field && !app.find.focus, "Find took the keyboard and spent the opening request");
         assert_eq!(app.find.current, None);
         // F3 goes to the first result, then the next; Shift+F3 goes back (#1094).
         key(&ctx, &mut app, Modifiers::NONE);
