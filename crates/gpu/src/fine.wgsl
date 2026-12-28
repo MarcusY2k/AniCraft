@@ -128,7 +128,7 @@ fn seg_dist(p: vec2<f32>, s: vec4<f32>) -> f32 {
     return sqrt(ex * ex + ey * ey);
 }
 
-// Within 1e-4 of whole is whole, as the oracle's `fold` (crates/render/src/raster.rs) snaps it.
+// Within 1e-6 of whole is whole, as the oracle's `fold` (crates/render/src/raster.rs) snaps it.
 fn fold(w: f32, rule: u32) -> f32 {
     var v: f32;
     if rule == 0u {
@@ -137,7 +137,7 @@ fn fold(w: f32, rule: u32) -> f32 {
         let t = abs(w) % 2.0;
         v = select(t, 2.0 - t, t > 1.0);
     }
-    return select(v, 1.0, v >= 1.0 - 1e-4);
+    return select(v, 1.0, v >= 1.0 - 1e-6);
 }
 
 fn texel(slot: u32, p: vec2<i32>) -> vec4<f32> {

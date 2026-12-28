@@ -223,7 +223,7 @@ impl Coverage {
 }
 
 /// Coverage within this of whole counts as whole (the GPU's `fold` in fine.wgsl uses the same).
-const WHOLE: f32 = 1e-4;
+const WHOLE: f32 = 1e-6;
 
 #[inline]
 fn fold(winding: f32, rule: FillRule) -> f32 {
