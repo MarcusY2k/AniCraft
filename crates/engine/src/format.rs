@@ -342,8 +342,11 @@ pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
     // the link itself would replace it with a regular file and leave its target unchanged.
     let path = &save_target(path)?;
     // Write next to the target, then rename: a crash mid-write never corrupts the old file.
-    // The temp name is unguessable and created exclusively, so a planted file or symlink can't redirect the write.
-    let tmp = path.with_extension(format!("anicraft.{}.tmp", crate::vfs::random_suffix()));
+    // The temp name is short, unguessable and created exclusively, so a planted file or symlink
+    // can't redirect the write and a target with a long name stays within the filesystem's
+    // filename limit (a short link to a long-named target saves as it did before).
+    let tmp_name = format!(".anicraft-save-{}.tmp", crate::vfs::random_suffix());
+    let tmp = path.parent().map_or_else(|| std::path::PathBuf::from(&tmp_name), |dir| dir.join(&tmp_name));
     crate::vfs::write_new(&tmp, json)?;
     if let Err(e) = crate::vfs::rename(&tmp, path) {
         let _ = crate::vfs::remove_file(&tmp);
@@ -443,9 +446,20 @@ mod tests {
         for n in (1..40).rev() {
             std::os::unix::fs::symlink(format!("l{}.anicraft", n + 1), dir.join("chain").join(format!("l{n}.anicraft"))).unwrap();
         }
-        save(&d, &dir.join("chain").join("l1.anicraft")).unwrap();
+        // A changed document, so the target holding it proves this save wrote through the chain.
+        let mut changed = d.clone();
+        changed.stage.fps = if d.stage.fps == 30.0 { 24.0 } else { 30.0 };
+        save(&changed, &dir.join("chain").join("l1.anicraft")).unwrap();
         assert!(dir.join("chain").join("l1.anicraft").symlink_metadata().unwrap().file_type().is_symlink(), "the chain's first link was replaced");
-        assert_eq!(load(&target).unwrap(), d, "the target holds the document saved through the chain");
+        assert_eq!(load(&target).unwrap(), changed, "the target holds the document saved through the chain");
+        // A short link to a target whose name is near the filesystem's filename limit: the
+        // temporary file beside it must not push the name past the limit.
+        let long_target = dir.join("real").join(format!("{}.anicraft", "a".repeat(231)));
+        std::fs::write(&long_target, "old").unwrap();
+        std::os::unix::fs::symlink(long_target.file_name().unwrap(), dir.join("real").join("short.anicraft")).unwrap();
+        save(&d, &dir.join("real").join("short.anicraft")).unwrap();
+        assert!(dir.join("real").join("short.anicraft").symlink_metadata().unwrap().file_type().is_symlink(), "the short link was replaced");
+        assert_eq!(load(&long_target).unwrap(), d, "the long-named target holds the saved document");
         std::fs::remove_dir_all(&dir).ok();
     }
 
