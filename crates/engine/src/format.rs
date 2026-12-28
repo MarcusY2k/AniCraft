@@ -367,7 +367,7 @@ fn save_target(path: &std::path::Path) -> Result<std::path::PathBuf, EngineError
         let Ok(link) = std::fs::read_link(&target) else { return Ok(target) };
         target = if link.is_absolute() { link } else { target.parent().map_or_else(|| link.clone(), |dir| dir.join(&link)) };
     }
-    Err(std::io::Error::new(std::io::ErrorKind::FilesystemLoop, format!("{} is a loop of symbolic links", path.display())).into())
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is a loop of symbolic links", path.display())).into())
 }
 
 #[cfg(test)]
