@@ -40,6 +40,10 @@ pub struct DocSaver {
     dirty_since: Option<web_time::Instant>,
     /// A restored copy is due at once, however long the interval.
     due_now: bool,
+    /// Tag of the newest write or clear handed to the writer whose outcome is not in yet:
+    /// while one is outstanding the tick asks to wake again, so a covered window still
+    /// collects it (and retries a failed write) without waiting for an unrelated event.
+    outstanding: Option<u64>,
     /// When the newest copy was finished.
     pub last_copy_at: Option<web_time::Instant>,
     /// A restored copy of another session, removed once this session holds the work.
@@ -201,7 +205,7 @@ impl DocSaver {
         if !s.is_dirty() || self.written == Some(state) {
             return false;
         }
-        saver.write(doc.clone(), s.path.as_deref());
+        self.outstanding = Some(saver.write(doc.clone(), s.path.as_deref()));
         self.has_copy = true;
         self.written = Some(state);
         self.rev_at_copy = s.revision;
@@ -320,6 +324,12 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     let now = web_time::Instant::now();
     let outcomes = app.recovery.doc.saver.as_ref().map(Autosaver::poll).unwrap_or_default();
     for o in outcomes {
+        let tag = match &o {
+            Outcome::Written { tag, .. } | Outcome::Cleared { tag } | Outcome::Failed { tag, .. } => *tag,
+        };
+        if app.recovery.doc.outstanding.is_some_and(|outstanding| tag >= outstanding) {
+            app.recovery.doc.outstanding = None;
+        }
         match o {
             Outcome::Written { .. } => {
                 app.recovery.doc.last_copy_at = Some(now);
@@ -335,10 +345,15 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
                 app.recovery.doc.failed = true;
                 app.recovery.doc.written = None;
                 app.recovery.doc.dirty_since = Some(now);
-                app.recovery.doc.due_now = false;
+                // `due_now` stands: a failure from a write queued before a restore must
+                // not make the restored copy wait out the interval. The write it makes
+                // due clears the flag when it is queued.
             }
             Outcome::Cleared { .. } => {}
         }
+    }
+    if app.recovery.doc.outstanding.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
     }
     // A stuck-surface checkpoint already includes deferred ink. Closing frames can still
     // commit part of that queue, so don't replace or clear the copy from the live document.
@@ -352,7 +367,8 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     if !app.prefs.autosave || !app.s.is_dirty() {
         // Nothing to protect (saved, back at the saved state, a new document) or autosave off.
         if r.has_copy {
-            saver.clear();
+            r.outstanding = Some(saver.clear());
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
             r.has_copy = false;
             r.last_copy_at = None;
         }
@@ -370,7 +386,8 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     let changes = app.s.revision.saturating_sub(r.rev_at_copy);
     if r.due_now || due(unsaved_for, changes, app.s.in_gesture(), &app.prefs) {
         // An `Arc` snapshot: O(1) here; serializing and writing happen on the worker.
-        saver.write(doc.clone(), app.s.path.as_deref());
+        r.outstanding = Some(saver.write(doc.clone(), app.s.path.as_deref()));
+        ctx.request_repaint_after(std::time::Duration::from_secs(1));
         r.has_copy = true;
         r.written = Some(state);
         r.rev_at_copy = app.s.revision;

@@ -5487,10 +5487,26 @@ impl App {
     /// The work [`eframe::App::logic`] runs with or without a frame (#1096): waiting brush
     /// strokes land, an assistant's calls run, and autosave keeps its clock.
     pub(crate) fn background_tick(&mut self, ctx: &egui::Context) {
-        // Strokes still on their way in land before an assistant's edit, as in a frame.
-        crate::ink::frame(self, ctx);
+        // While an update installs, editing pauses until the restart, an assistant's
+        // included: its calls stay queued, as they did when only frames polled them.
         #[cfg(not(target_arch = "wasm32"))]
-        crate::remote::poll(self, ctx);
+        let paused = self.updates.installing();
+        #[cfg(target_arch = "wasm32")]
+        let paused = false;
+        if !paused {
+            let revision = self.s.revision;
+            // Strokes still on their way in land before an assistant's edit, as in a frame.
+            crate::ink::frame(self, ctx);
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::remote::poll(self, ctx);
+            // An edit that lands without a frame refreshes the graphics recovery
+            // snapshot a painted frame would have refreshed, so a device-loss handoff
+            // cannot put an older copy back over this work.
+            #[cfg(not(target_arch = "wasm32"))]
+            if self.s.revision != revision {
+                crate::gpu_watch::prepare_paint(self);
+            }
+        }
         autosave::tick(self, ctx);
     }
 
