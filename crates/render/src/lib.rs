@@ -865,7 +865,10 @@ impl Run {
                 }
             }
             for (i, ((r, have), &k)) in colour.iter_mut().zip(cover.iter_mut()).zip(c.iter()).enumerate() {
-                let k = k.min(1.0);
+                // Coverage that is whole but for rounding (a row's running sum over many edges can
+                // land a few ulps short) is whole: otherwise the fill under it leaks through by the
+                // shortfall, and a stroke over a fill in the same run is no longer exactly its colour.
+                let k = if k >= 1.0 - 1e-4 { 1.0 } else { k.min(1.0) };
                 if k <= 1e-4 {
                     continue;
                 }
