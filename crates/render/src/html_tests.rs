@@ -569,7 +569,7 @@ fn stroke_caps_joins_and_dashes_reach_the_page() {
 }
 
 #[test]
-fn a_faded_filled_stroked_shape_fades_as_one_in_the_page_and_its_raw_pieces_keep_their_alpha() {
+fn a_faded_filled_stroked_shape_and_its_raw_pieces_fade_as_one_in_the_page() {
     use anicraft_doc::Stroke;
     let mut doc = Document::default();
     let el = |id: u64, shape: Shape, alpha: f32| {
@@ -594,17 +594,15 @@ fn a_faded_filled_stroked_shape_fades_as_one_in_the_page_and_its_raw_pieces_keep
     js.eval("P.start()");
     let st = start(&doc, &mut NoScripts).state;
     // Same items, groups and colour effects as the Rust evaluator: the object in its own
-    // fade group, the two raw pieces keeping their alpha per item, the opaque rectangle
-    // in none.
+    // fade group, the two raw pieces sharing one, the opaque rectangle in none.
     same_display_list(&mut js, &m, &doc, &st, "faded shape and raw pieces");
     let dl = evaluate_player(&doc, &st);
-    assert_eq!(dl.groups.len(), 1);
-    assert_eq!((dl.items[0].group, dl.items[1].group, dl.items[2].group, dl.items[3].group), (Some(0), None, None, None));
+    assert_eq!(dl.groups.len(), 2);
+    assert_eq!((dl.items[0].group, dl.items[1].group, dl.items[2].group, dl.items[3].group), (Some(0), Some(1), Some(1), None));
 }
 
 #[test]
 fn cancelled_alpha_offsets_and_nested_groups_keep_their_boundaries_in_the_page() {
-
     let shape = |id: u64, x: f32, color: ColorEffect| {
         let sh = Shape::filled(Path::rect(x, 10.0, 80.0, 60.0), Paint::Solid(Rgba::hex(0xff0000))).with_stroke(Rgba::hex(0x0000ff), 20.0);
         Arc::new(Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color, kind: ElementKind::Shape(sh) })

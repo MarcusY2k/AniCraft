@@ -451,6 +451,10 @@ struct Bake<'a> {
     /// opacity fades as one in the player, as in the evaluator. Reset at each layer,
     /// so identical frames bake identically.
     next_fade_run: u32,
+    /// The fade run the last element belongs to, and its alpha's bits: consecutive merged
+    /// raw pieces at one fade share it (as the evaluator's run does). Any other element ends
+    /// it, and so does a group boundary or an unfaded piece.
+    fade_run: Option<(u32, u32)>,
 }
 
 impl<'a> Bake<'a> {
@@ -542,10 +546,10 @@ impl<'a> Bake<'a> {
 
     /// A shape item: `p` path, `f` paint, `s` stroke `[r, g, b, a, width]`, `k` its style when
     /// not round and solid (`c` cap, `j` join, `ml` miter limit, `d` dash lengths and `o` their
-    /// offset, in local units like the width), `eo` even-odd, `mg` the identity of the fade run this piece belongs to (merged raw pieces
-    /// at one fade, or the two items of a filled shape with a variable-width stroke: the
-    /// player fades a run as one group, as the evaluator does), `m` transform, `c`
-    /// colour effect.
+    /// offset, in local units like the width), `eo` even-odd, `mg` the identity of the fade
+    /// run this piece belongs to (merged raw pieces at one fade, or the two items of a filled
+    /// shape with a variable-width stroke: the player fades a run as one group, as the
+    /// evaluator does), `m` transform, `c` colour effect.
     fn shape(&mut self, path: &Arc<Path>, m: &Affine, fx: &ColorTransform, fill: Option<&Paint>, stroke: Option<&anicraft_doc::Stroke>, rule: FillRule, merge: Option<u32>) -> Value {
         let mut o = Map::new();
         o.insert("p".into(), json!(self.path(path)));
@@ -698,7 +702,10 @@ impl<'a> Bake<'a> {
         if !el.transform.is_finite() {
             return;
         }
-        if !matches!(&el.kind, ElementKind::Shape(_)) {
+        // Anything but a raw shape ends the run of merged pieces before it, whether or not it
+        // draws (as the evaluator does before its early returns).
+        if !matches!(&el.kind, ElementKind::Shape(s) if s.merge) {
+            self.fade_run = None;
         }
         match &el.kind {
             ElementKind::Shape(s) => {
@@ -707,23 +714,39 @@ impl<'a> Bake<'a> {
                     self.notes.entry(WARPED_BITMAPS).or_default().insert(el.id.0);
                 }
                 let stroke = s.stroke.as_ref().filter(|st| st.width.is_finite() && st.width > 0.0);
-                // A zero-width stroke is no paint in the page, but the evaluator still groups
-                // the shape for it, so the fade run is decided from the shape's own stroke.
-                // The fade group this shape's items belong to, if any: a filled, stroked
-                // shape below full opacity fades as one (its variable-width stroke may bake
-                // as a second item), as the evaluator groups it. Raw fill and stroke pieces
-                // keep their alpha per item, as the evaluator leaves them; the renderer's
-                // joined coverage adds their shared edge up. Eligibility is decided here,
-                // before the colour effect's alpha offset is rounded for the page, and an
-                // alpha offset anywhere in the authored chain keeps the paints apart, so
-                // the player never infers it from a cancelled offset.
+                // The fade run this shape's items belong to, if any, as the evaluator groups
+                // them: a filled, stroked shape below full opacity fades as one (its
+                // variable-width stroke may bake as a second item), and consecutive merged raw
+                // pieces at one fade share a run. A zero-width stroke is no paint in the page,
+                // but the evaluator still groups the shape for it, so a filled shape's run is
+                // decided from its own stroke. Eligibility is decided here, before the colour
+                // effect's alpha offset is rounded for the page, and an alpha offset anywhere in
+                // the authored chain keeps the paints apart, so the player never infers it from
+                // a cancelled offset.
                 let fade = (!alpha_offset).then(|| el.color.transform().alpha_factor()).flatten().filter(|a| *a < 1.0 - 1e-4);
                 let run = match fade {
+                    // A merged raw piece joins the run before it at the same fade.
+                    Some(a) if s.merge => {
+                        let id = match self.fade_run {
+                            Some((id, bits)) if bits == a.to_bits() => id,
+                            _ => {
+                                self.next_fade_run += 1;
+                                self.next_fade_run
+                            }
+                        };
+                        self.fade_run = Some((id, a.to_bits()));
+                        Some(id)
+                    }
                     Some(_) if s.fill.is_some() && s.stroke.is_some() => {
                         self.next_fade_run += 1;
                         Some(self.next_fade_run)
                     }
-                    _ => None,
+                    _ => {
+                        if s.merge {
+                            self.fade_run = None;
+                        }
+                        None
+                    }
                 };
                 match stroke.filter(|st| st.profile.is_some()) {
                     // A variable-width stroke is the filled outline the renderer fills (its
@@ -932,7 +955,8 @@ impl<'a> Bake<'a> {
                 }
                 let walk = layer.parent.and_then(|p| tl.layer(p)).filter(|g| g.kind == LayerKind::Guide).and_then(|g| guide_walk(g, f));
                 let mut items = Vec::new();
-                    self.next_fade_run = 0;
+                self.next_fade_run = 0;
+                self.fade_run = None;
                 let mut any = false;
                 if let Some((start, els)) = evaluate_shown(layer, f, walk.as_ref(), self.doc.stage.fps) {
                     any = !els.is_empty();
@@ -1120,6 +1144,7 @@ pub fn movie(doc: &Document, opts: &HtmlOptions) -> Movie {
         sound_ix: HashMap::new(),
         notes: BTreeMap::new(),
         next_fade_run: 0,
+        fade_run: None,
     };
     let scenes = doc.scenes.len();
     let mut timelines = Vec::with_capacity(scenes + used.len());

@@ -224,3 +224,56 @@ fn a_repeated_raw_piece_over_a_seam_does_not_double_paint() {
         }
     }
 }
+
+/// A closed square stroke at half opacity in one group: as one outline, or as the four side
+/// pieces a merge cuts it into, whose round caps overlap at the corners.
+fn stroked_square(pieces: bool) -> DisplayList {
+    let v = Vec2::new;
+    let corners = [v(20.0, 20.0), v(80.0, 20.0), v(80.0, 80.0), v(20.0, 80.0)];
+    let stroked = |mut it: DisplayItem| {
+        it.fill = None;
+        it.stroke = Some(anicraft_doc::Stroke::new(BLUE, 20.0));
+        it.group = Some(0);
+        it
+    };
+    let items = if pieces {
+        (0..4)
+            .map(|i| {
+                let mut p = Path::new();
+                p.move_to(corners[i]);
+                p.line_to(corners[(i + 1) % 4]);
+                stroked(item(p, BLUE, i > 0))
+            })
+            .collect()
+    } else {
+        let mut p = Path::new();
+        p.move_to(corners[0]);
+        for c in &corners[1..] {
+            p.line_to(*c);
+        }
+        p.close();
+        vec![stroked(item(p, BLUE, false))]
+    };
+    let groups = vec![anicraft_doc::Group { parent: None, alpha: 0.5, blend: BlendMode::Normal, filters: Arc::from(Vec::new()), clip: None }];
+    DisplayList { items, groups, ..Default::default() }
+}
+
+#[test]
+fn stroke_pieces_overlapping_at_a_corner_cover_it_once_in_a_group() {
+    // The pieces of one stroke overlap at its corners. In a half-opacity group the overlap
+    // must count once, as the closed stroke's own round join does, not twice.
+    let view = View { transform: Affine::IDENTITY, width: 100, height: 100, background: None };
+    let whole = render(&stroked_square(false), &view).unwrap().0;
+    let pieces = render(&stroked_square(true), &view).unwrap().0;
+    assert!((whole.pixel(50, 20).unwrap()[3] - 0.5).abs() < 0.05, "the square is drawn: {:?}", whole.pixel(50, 20));
+    let mut worst = 0.0f32;
+    for y in 0..100 {
+        for x in 0..100 {
+            let (a, b) = (whole.pixel(x, y).unwrap(), pieces.pixel(x, y).unwrap());
+            for c in 0..4 {
+                worst = worst.max((a[c] - b[c]).abs());
+            }
+        }
+    }
+    assert!(worst < 0.02, "the pieces differ from the closed stroke by {worst}");
+}

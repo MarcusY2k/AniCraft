@@ -1048,7 +1048,8 @@ fn eval_timeline(doc: &Document, tl: &Timeline, frame: u32, cx: &Ctx<'_>, out: &
         // Data bindings (ADR 0118): a table's column in place of a bound instance's property.
         let elements = doc.bound_elements(elements, frame);
         let merged = std::cell::Cell::new(usize::MAX);
-        let lc = LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: &merged };
+        let fade_run = std::cell::Cell::new(None);
+        let lc = LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: &merged, fade_run: &fade_run };
         // A layer below full opacity (its own, or a folder's it is in; ADR 0111) fades as one:
         // its artwork composites in a group, and the group blends at the layer's opacity, so
         // its overlapping parts don't show through each other. The layer's effects and the
@@ -1091,6 +1092,10 @@ struct LayerCtx<'a> {
     /// (`usize::MAX` before the first): a merged shape that goes in at that length follows
     /// another of the same drawing ([`DisplayItem::joins`]).
     merged: &'a std::cell::Cell<usize>,
+    /// The fade group the layer's current run of merged shapes fades in, and its alpha's bits:
+    /// consecutive pieces of one raw drawing at the same fade share it, so a stroke piece over
+    /// a fill piece doesn't show through it (see the Shape arm of [`eval_element`]).
+    fade_run: &'a std::cell::Cell<Option<(u32, u32)>>,
 }
 
 fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, out: &mut DisplayList, play: Option<&Play<'_>>) {
@@ -1105,8 +1110,9 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
     // below for the same reason.
     if !matches!(&el.kind, ElementKind::Shape(s) if s.merge) {
         lc.merged.set(usize::MAX);
+        lc.fade_run.set(None);
     }
-    let LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: _ } = *lc;
+    let LayerCtx { layer, frame, kf_start, clip, masks, guide, outline: layer_outline, xf: layer_xf, merged: _, fade_run: _ } = *lc;
     // In the player, a symbol instance has its own path, and maybe properties a script set.
     let child = match (&el.kind, play) {
         (ElementKind::Symbol { .. }, Some(p)) => Some(p.child(el.id)),
@@ -1147,18 +1153,40 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             // (Breaking a faded instance apart puts its alpha on the shape; without this the
             // overlap would blend twice and the look would change. Mask artwork ignores
             // opacity. An inherited alpha offset stays per item, as for an instance: grouping
-            // would apply it once to the composite instead of to each paint.) Breaking that
-            // shape apart again turns it into raw fill and stroke
-            // pieces side by side, each carrying the alpha: they need no group, because the
-            // renderer's joined-fill coverage (ADR 0138, stroke pieces included) adds their
-            // shared edge up exactly as the grouped shape drew it. A lone fill-only or
-            // stroke-only drawing object is one paint already and needs no group either.
+            // would apply it once to the composite instead of to each paint.)
+            // Breaking that shape apart again turns it into raw fill and stroke pieces. Their
+            // overlap (a stroke's inner half over its fill) must blend as the group did, so
+            // consecutive merged pieces at one fade share one group, the run; the renderer's
+            // joined-fill coverage then adds their shared edges up as the grouped shape drew
+            // them. A lone fill-only or stroke-only drawing object (not merged) is one paint
+            // already and needs no group.
             let fade = fx.alpha_factor().unwrap_or(1.0);
-            let (color, group) = if masks.is_none() && cx.color.add[3] == 0.0 && fade < 1.0 - 1e-4 && fill.is_some() && stroke.is_some() {
-                let gid = out.groups.len() as u32;
-                out.groups.push(Group { parent: cx.group, alpha: fade, blend: crate::BlendMode::Normal, filters: Arc::from(Vec::new()), clip });
+            let grouped = masks.is_none() && cx.color.add[3] == 0.0 && fade < 1.0 - 1e-4 && (s.merge || (fill.is_some() && stroke.is_some()));
+            let (color, group) = if grouped {
+                let gid = match lc.fade_run.get() {
+                    Some((gid, bits)) if s.merge && joins && bits == fade.to_bits() => gid,
+                    _ => {
+                        let gid = out.groups.len() as u32;
+                        out.groups.push(Group {
+                            parent: cx.group,
+                            alpha: fade,
+                            blend: crate::BlendMode::Normal,
+                            filters: Arc::from(Vec::new()),
+                            clip,
+                        });
+                        gid
+                    }
+                };
+                if s.merge {
+                    lc.fade_run.set(Some((gid, fade.to_bits())));
+                }
                 (cx.color.concat(&fx.without_alpha()), Some(gid))
             } else {
+                if s.merge {
+                    // An unfaded (or mask) piece ends the run: a later faded piece must not
+                    // reuse a group whose items are no longer an unbroken run.
+                    lc.fade_run.set(None);
+                }
                 (color, cx.group)
             };
             out.items.push(DisplayItem {
@@ -1243,8 +1271,10 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             if cx.depth > MAX_SYMBOL_DEPTH + crate::MAX_GROUP_DEPTH {
                 return;
             }
+            // An inherited alpha offset stays on each member, as on a shape: a group would
+            // clamp it to full before fading (see the Shape arm).
             let fade = fx.alpha_factor().unwrap_or(1.0);
-            let (color, group) = if masks.is_none() && fade < 1.0 - 1e-4 {
+            let (color, group) = if masks.is_none() && cx.color.add[3] == 0.0 && fade < 1.0 - 1e-4 {
                 let gid = out.groups.len() as u32;
                 out.groups.push(Group { parent: cx.group, alpha: fade, blend: crate::BlendMode::Normal, filters: Arc::from(Vec::new()), clip });
                 (cx.color.concat(&fx.without_alpha()), Some(gid))
@@ -1254,7 +1284,8 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             let inner = Ctx { color, depth: cx.depth + 1, root: Some((root_layer, root_el)), group, slice: None, camera: None, ..*cx };
             // A group's raw shapes merge only with each other: a drawing of their own.
             let merged = std::cell::Cell::new(usize::MAX);
-            let lc = LayerCtx { xf, merged: &merged, ..*lc };
+            let fade_run = std::cell::Cell::new(None);
+            let lc = LayerCtx { xf, merged: &merged, fade_run: &fade_run, ..*lc };
             for m in members.layers.iter().rev().filter(|l| l.visible && l.kind != LayerKind::Guide).filter_map(|l| l.keyframe_at(0)).flat_map(|k| k.elements.iter()) {
                 eval_element(doc, &inner, &lc, m, out, play);
             }
@@ -1280,11 +1311,20 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             // A blend mode composites the instance on its own too, then blends it.
             // An alpha offset (Advanced) changes each item's alpha on its own: it stays
             // in the items' transform, and the group (for a blend or filters) is opaque.
-            let fade = fx.alpha_factor().unwrap_or(1.0);
-            let (color, group) = if masks.is_none() && (fade < 1.0 - 1e-4 || !blend.is_normal() || crate::filter::any_active(filters)) {
+            // An inherited offset is not faded by the group (it stays on each item, as on a
+            // shape): the group takes only the instance's own multiplier, and only without one.
+            let fade = fx.alpha_factor().filter(|_| cx.color.add[3] == 0.0);
+            let grouped = masks.is_none() && (fade.is_some_and(|a| a < 1.0 - 1e-4) || !blend.is_normal() || crate::filter::any_active(filters));
+            let (color, group) = if grouped {
                 let gid = out.groups.len() as u32;
-                out.groups.push(Group { parent: cx.group, alpha: fade, blend: *blend, filters: crate::filter::active(filters).into(), clip });
-                let inner = if fx.alpha_factor().is_some() { fx.without_alpha() } else { fx };
+                out.groups.push(Group {
+                    parent: cx.group,
+                    alpha: fade.unwrap_or(1.0),
+                    blend: *blend,
+                    filters: crate::filter::active(filters).into(),
+                    clip,
+                });
+                let inner = if fade.is_some() { fx.without_alpha() } else { fx };
                 (cx.color.concat(&inner), Some(gid))
             } else {
                 (color, cx.group)

@@ -445,8 +445,10 @@ var AniCraft = (function () {
     // Outside the player (a button's hit area): movie clips where the timeline has them,
     // buttons on Up.
     else local = sym.kind === CLIP ? e.af || 0 : 0;
-    // Alpha alone fades the instance as one; an alpha offset stays on each item.
-    const fade = fx[7] === 0 ? Math.min(Math.max(fx[3], 0), 1) : 1;
+    // Alpha alone fades the instance as one; an alpha offset, its own or inherited, stays on
+    // each item (eval.rs).
+    const fadeAlone = fx[7] === 0 && cx.c[7] === 0;
+    const fade = fadeAlone ? Math.min(Math.max(fx[3], 0), 1) : 1;
     const blend = e.bl || "normal";
     let color = concat(cx.c, fx), group = cx.group;
     const filters = Array.isArray(e.fx) && e.fx.length ? e.fx : null;
@@ -454,7 +456,7 @@ var AniCraft = (function () {
       group = dl.groups.length;
       // Filters run in the page (filters.js); `margin` is how far they reach (stage pixels).
       dl.groups.push({ parent: cx.group, alpha: fade, blend: blend, clip: clip, filters: filters, margin: filters ? e.fm || 0 : 0 });
-      color = concat(cx.c, fx[7] === 0 ? [fx[0], fx[1], fx[2], 1, fx[4], fx[5], fx[6], 0] : fx);
+      color = concat(cx.c, fadeAlone ? [fx[0], fx[1], fx[2], 1, fx[4], fx[5], fx[6], 0] : fx);
     }
     if (v && group !== cx.group) v.groupBegin(group, dl.groups[group]);
     const inner = { xf: xf, c: color, depth: cx.depth + 1, clip: clip, masks: masks, group: group };
