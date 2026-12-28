@@ -5,6 +5,9 @@
 * **Break Apart keeps a faded shape's look.** Breaking apart a half-transparent instance whose
   artwork is a filled, stroked shape no longer changes how it looks: the shape now fades as one,
   so where its stroke lies over its fill the two no longer show through each other.
+* **A damaged agent settings file says why agents can't connect.** When `agents.json` in the
+  settings folder can't be read as the agent settings, agents stay out and the status bar now
+  shows "AI agents can't connect" with the reason on hover, instead of showing nothing.
 * **Saving through a symbolic link keeps the link.** Saving a document whose file is a symbolic
   link now writes the file the link points at, instead of replacing the link with a regular file
   and leaving its target unchanged. A save that fails partway also removes its temporary file
