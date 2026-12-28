@@ -88,6 +88,26 @@ pub fn interrupted() -> bool {
     INTERRUPTED.load(Ordering::SeqCst)
 }
 
+/// Serialises recording an interruption with an export's final rename: whichever takes
+/// the lock first wins, so an interruption recorded first preserves the existing
+/// output and a rename completed first is a finished export that stands.
+static COMMIT: Mutex<()> = Mutex::new(());
+
+/// Renames `tmp` over `path` unless interruption cleanup has begun, in which case
+/// nothing is published and this returns `Ok(false)`.
+pub fn commit_rename(tmp: &Path, path: &Path) -> std::io::Result<bool> {
+    commit_rename_in(&COMMIT, &INTERRUPTED, tmp, path)
+}
+
+fn commit_rename_in(commit: &Mutex<()>, interrupted: &AtomicBool, tmp: &Path, path: &Path) -> std::io::Result<bool> {
+    let _commit = commit.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if interrupted.load(Ordering::SeqCst) {
+        return Ok(false);
+    }
+    crate::vfs::rename(tmp, path)?;
+    Ok(true)
+}
+
 fn register_in(registry: &'static Mutex<Registry>, path: &Path) -> Registered {
     if let Ok(mut registry) = registry.lock() {
         registry.paths.push(path.to_path_buf());
@@ -164,8 +184,11 @@ fn stop_child(pid: u32) {
 }
 
 /// Removes the files in `paths` that can be removed, keeping the ones that cannot yet.
-fn remove(paths: &mut Vec<PathBuf>) {
-    paths.retain(|path| std::fs::remove_file(path).is_err() && path.exists());
+/// While an encoder is still starting or being stopped, a path that does not exist yet
+/// is kept too: the encoder may create it on a later pass, and dropping it now would
+/// leave the created file behind.
+fn remove(paths: &mut Vec<PathBuf>, keep_absent: bool) {
+    paths.retain(|path| std::fs::remove_file(path).is_err() && (keep_absent || path.exists()));
 }
 
 /// Stops every registered encoder and removes every registered temporary file. Called from
@@ -173,7 +196,10 @@ fn remove(paths: &mut Vec<PathBuf>) {
 /// an encoder that was still starting may register or create its file after the first
 /// pass, and on Windows it may hold the file open a moment after being stopped.
 pub fn cleanup_registered() {
-    INTERRUPTED.store(true, Ordering::SeqCst);
+    {
+        let _commit = COMMIT.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        INTERRUPTED.store(true, Ordering::SeqCst);
+    }
     cleanup_in(registry());
 }
 
@@ -199,7 +225,8 @@ fn cleanup_in(registry: &Mutex<Registry>) {
             // Being marked reaped this instant; look again on the next pass.
             Err(_) => true,
         });
-        remove(&mut pending);
+        let starting = registry.lock().map(|registry| registry.starting).unwrap_or(0);
+        remove(&mut pending, starting > 0 || !pending_children.is_empty());
         let registry_empty = registry.lock().map(|registry| registry.paths.is_empty() && registry.children.is_empty() && registry.starting == 0).unwrap_or(true);
         if pending.is_empty() && pending_children.is_empty() && registry_empty {
             if !stopped_a_child {
@@ -240,7 +267,7 @@ mod tests {
         std::fs::write(&gone, b"x").unwrap();
         std::fs::write(&kept, b"x").unwrap();
         let mut paths = vec![gone.clone()];
-        remove(&mut paths);
+        remove(&mut paths, false);
         assert!(paths.is_empty() && !gone.exists());
         assert!(kept.exists());
         let _ = std::fs::remove_file(kept);
@@ -302,6 +329,23 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert!(child.try_wait().unwrap().is_some(), "the encoder kept running");
+    }
+
+    /// The rename and the interruption record are serialised: interruption first
+    /// publishes nothing, rename first stands.
+    #[test]
+    fn commit_rename_loses_to_an_interruption_recorded_first() {
+        let commit = Mutex::new(());
+        let interrupted = AtomicBool::new(true);
+        let (tmp, out) = (temp("commit-tmp"), temp("commit-out"));
+        std::fs::write(&tmp, b"new").unwrap();
+        std::fs::write(&out, b"old").unwrap();
+        assert!(!commit_rename_in(&commit, &interrupted, &tmp, &out).unwrap());
+        assert_eq!(std::fs::read(&out).unwrap(), b"old", "the existing output stands");
+        interrupted.store(false, Ordering::SeqCst);
+        assert!(commit_rename_in(&commit, &interrupted, &tmp, &out).unwrap());
+        assert_eq!(std::fs::read(&out).unwrap(), b"new", "the finished export stands");
+        let _ = std::fs::remove_file(out);
     }
 
     #[cfg(unix)]
