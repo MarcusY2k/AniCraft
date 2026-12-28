@@ -787,6 +787,24 @@ fn drop_lone_runs(ops: &mut [Prepared]) {
 fn unite_stroke_pieces(ops: Vec<Prepared>, groups: &[anicraft_doc::Group]) -> Vec<Prepared> {
     let mut out: Vec<(Prepared, bool)> = Vec::with_capacity(ops.len());
     for op in ops {
+        // A piece repeated exactly in one run (the same outline and paint) is the same
+        // coverage again: the run would add it twice and double-paint the overlap.
+        if op.run != 0
+            && out.iter().any(|(prev, _)| {
+                prev.run == op.run
+                    && prev.clip == op.clip
+                    && prev.group == op.group
+                    && prev.masks == op.masks
+                    && prev.rule == op.rule
+                    && prev.stroke == op.stroke
+                    && prev.bounds == op.bounds
+                    && prev.polys == op.polys
+                    && prev.shader.is_solid().is_some()
+                    && prev.shader.is_solid() == op.shader.is_solid()
+            })
+        {
+            continue;
+        }
         match out.last_mut() {
             Some((last, united)) if same_paint_overlap(last, &op, groups) => {
                 last.polys.extend(op.polys);
