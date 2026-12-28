@@ -138,22 +138,45 @@ pub(crate) fn guard_destinations(s: &Session, files: &[PathBuf]) -> Result<()> {
             protected.push(&imported.package);
         }
     }
-    // Names compare as the file system does: case-insensitively on Windows and macOS, exactly
-    // elsewhere (two files differing only in case are two files there).
-    let same_name = |a: &Path, b: &Path| {
-        if cfg!(any(windows, target_os = "macos")) { a.to_string_lossy().to_lowercase() == b.to_string_lossy().to_lowercase() } else { a == b }
-    };
+    // Exact names match even when the document's file is gone; anything else is decided by
+    // identity, so a file differing only in case is another file wherever the file system
+    // keeps both, and the same file (by identity) wherever it does not.
     let protected_keys: Vec<Vec<crate::vfs::IdentityKey>> = protected.iter().map(|doc| crate::vfs::identity_keys_own(doc)).collect();
+    // An XFL package's file identities, collected once for every destination: a hard link
+    // outside the folder to a file inside it is that file. `None` is a scan that could not
+    // finish (unreadable, over the bound, or outside the automation read roots), which
+    // refuses a destination that already exists rather than guessing it is safe.
+    let any_existing = files.iter().any(|f| std::fs::symlink_metadata(f).is_ok());
+    let package_keys: Vec<Option<Option<std::collections::HashSet<crate::vfs::IdentityKey>>>> = protected
+        .iter()
+        .map(|doc| {
+            if any_existing && std::fs::metadata(doc).is_ok_and(|m| m.is_dir()) { Some(package_identities(doc)) } else { None }
+        })
+        .collect();
     for f in files {
         let keys = crate::vfs::identity_keys_own(f);
-        for (doc, doc_keys) in protected.iter().zip(&protected_keys) {
-            let inside_package = std::fs::metadata(doc).is_ok_and(|m| m.is_dir())
-                && std::fs::symlink_metadata(f).is_ok()
-                && (match (crate::vfs::resolved(f), crate::vfs::resolved(doc)) {
+        let exists = std::fs::symlink_metadata(f).is_ok();
+        for (i, (doc, doc_keys)) in protected.iter().zip(&protected_keys).enumerate() {
+            let is_dir = std::fs::metadata(doc).is_ok_and(|m| m.is_dir());
+            let inside = exists
+                && is_dir
+                && match (crate::vfs::resolved(f), crate::vfs::resolved(doc)) {
                     (Some(f), Some(doc)) => f != doc && f.starts_with(&doc),
                     _ => false,
-                } || package_holds(doc, &keys));
-            if same_name(f, doc) || keys.iter().any(|k| doc_keys.contains(k)) || inside_package {
+                };
+            let in_package = exists
+                && is_dir
+                && match &package_keys[i] {
+                    Some(Some(set)) => keys.iter().any(|k| set.contains(k)),
+                    Some(None) => {
+                        return Err(EngineError::State(format!(
+                            "{} already exists and the document's package could not be checked, so it cannot be told apart from a file in it: choose another file name.",
+                            f.display()
+                        )));
+                    }
+                    None => false,
+                };
+            if f.as_path() == *doc || keys.iter().any(|k| doc_keys.contains(k)) || inside || in_package {
                 let name = doc.file_name().map_or_else(|| doc.display().to_string(), |n| n.to_string_lossy().into_owned());
                 return Err(EngineError::State(format!(
                     "{} is the document this comes from ({name}): an export never replaces the document it was made from, even with confirm. Choose another file name.",
@@ -165,34 +188,37 @@ pub(crate) fn guard_destinations(s: &Session, files: &[PathBuf]) -> Result<()> {
     Ok(())
 }
 
-/// Whether an XFL package folder holds a file with one of `keys`: a hard link outside the
-/// folder to a file inside it is that file, wherever it is named. Bounded, and linked
-/// folders inside the package are not followed.
+/// Every file identity in an XFL package folder, bounded, linked folders not followed.
+/// `None` when the scan cannot finish: unreadable, over the bound, or outside the
+/// automation read roots (the walk lists the package, so it stays inside that policy).
 #[cfg(unix)]
-fn package_holds(package: &Path, keys: &[crate::vfs::IdentityKey]) -> bool {
+fn package_identities(package: &Path) -> Option<std::collections::HashSet<crate::vfs::IdentityKey>> {
+    if crate::access::active() && !crate::access::permitted(package, crate::access::Access::Read) {
+        return None;
+    }
+    let mut set = std::collections::HashSet::new();
     let mut stack = vec![package.to_path_buf()];
     let mut seen = 0usize;
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
-        for entry in entries.flatten() {
+        for entry in std::fs::read_dir(&dir).ok()? {
+            let entry = entry.ok()?;
             seen += 1;
             if seen > 100_000 {
-                return false;
+                return None;
             }
-            let path = entry.path();
-            if entry.file_type().is_ok_and(|t| t.is_dir()) {
-                stack.push(path);
-            } else if crate::vfs::identity_keys_own(&path).iter().any(|k| keys.contains(k)) {
-                return true;
+            if entry.file_type().ok()?.is_dir() {
+                stack.push(entry.path());
+            } else {
+                set.extend(crate::vfs::identity_keys_own(&entry.path()));
             }
         }
     }
-    false
+    Some(set)
 }
 
 #[cfg(not(unix))]
-fn package_holds(_: &Path, _: &[crate::vfs::IdentityKey]) -> bool {
-    false
+fn package_identities(_: &Path) -> Option<std::collections::HashSet<crate::vfs::IdentityKey>> {
+    Some(std::collections::HashSet::new())
 }
 
 /// The confirmation `id` with `p` needs right now, if any.
