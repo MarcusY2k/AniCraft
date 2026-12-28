@@ -1300,7 +1300,7 @@ fn eval_element(doc: &Document, cx: &Ctx<'_>, lc: &LayerCtx<'_>, el: &Element, o
             let fade_run = std::cell::Cell::new(None);
             let next_fade = std::cell::Cell::new(None);
             let lc = LayerCtx { xf, merged: &merged, fade_run: &fade_run, next_fade: &next_fade, ..*lc };
-            let members: Vec<&Element> = members.layers.iter().rev().filter(|l| l.visible && l.kind != LayerKind::Guide).filter_map(|l| l.keyframe_at(0)).flat_map(|k| k.elements.iter()).collect();
+            let members: Vec<&Element> = members.layers.iter().rev().filter(|l| l.visible && l.kind != LayerKind::Guide).filter_map(|l| l.keyframe_at(0)).flat_map(|k| k.elements.iter().map(|e| &**e)).collect();
             for (at, m) in members.iter().enumerate() {
                 next_fade.set(members.get(at + 1).and_then(|n| merged_fade(n)));
                 eval_element(doc, &inner, &lc, m, out, play);
