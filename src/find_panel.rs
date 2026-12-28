@@ -504,3 +504,51 @@ fn results_list(app: &mut App, ui: &mut egui::Ui, list: &[Hit]) {
         go(app, i, list);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::{Event, Modifiers, Pos2, Rect, vec2};
+
+    fn frame(ctx: &egui::Context, app: &mut App, events: Vec<Event>, modifiers: Modifiers) {
+        let mut all = vec![Event::ModifiersChanged(modifiers)];
+        all.extend(events);
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 940.0))), events: all, ..Default::default() };
+        ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+    }
+
+    fn key(ctx: &egui::Context, app: &mut App, modifiers: Modifiers) {
+        for pressed in [true, false] {
+            frame(ctx, app, vec![Event::Key { key: egui::Key::F3, physical_key: None, pressed, repeat: false, modifiers }], modifiers);
+        }
+        for _ in 0..3 {
+            frame(ctx, app, Vec::new(), Modifiers::NONE);
+        }
+    }
+
+    #[test]
+    fn find_next_and_previous_work_from_the_find_field() {
+        let ctx = egui::Context::default();
+        let session = anicraft_engine::Session::new(anicraft_engine::doc::sample::demo());
+        let mut app = App::with_context(&ctx, session, Some(std::path::PathBuf::from("unused.png")));
+        for _ in 0..3 {
+            frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+        }
+        // Open Find and Replace with a query that has several results; the Find field
+        // takes the keyboard, as it does for a person typing the query.
+        app.find.text = "ball".into();
+        open(&mut app);
+        for _ in 0..3 {
+            frame(&ctx, &mut app, Vec::new(), Modifiers::NONE);
+        }
+        assert!(ctx.text_edit_focused(), "the cursor is in the Find field");
+        assert_eq!(app.find.current, None);
+        // F3 goes to the first result, then the next; Shift+F3 goes back (#1094).
+        key(&ctx, &mut app, Modifiers::NONE);
+        assert_eq!(app.find.current, Some(0), "F3 from the Find field finds the first result");
+        key(&ctx, &mut app, Modifiers::NONE);
+        assert_eq!(app.find.current, Some(1), "F3 again finds the next result");
+        key(&ctx, &mut app, Modifiers::SHIFT);
+        assert_eq!(app.find.current, Some(0), "Shift+F3 from the Find field finds the previous result");
+    }
+}
