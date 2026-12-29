@@ -457,6 +457,15 @@ struct Bake<'a> {
     fade_run: Option<(u32, u32)>,
 }
 
+/// The fade (its bits) of `el` if it is a merged raw piece, as the evaluator's look-ahead reads
+/// it (`merged_fade` in eval.rs): the element after one is checked for a run before it is drawn.
+fn merged_fade_bits(el: &Element) -> Option<u32> {
+    match &el.kind {
+        ElementKind::Shape(s) if s.merge => Some(el.color.transform().alpha_factor().unwrap_or(1.0).to_bits()),
+        _ => None,
+    }
+}
+
 impl<'a> Bake<'a> {
     fn path(&mut self, p: &Arc<Path>) -> usize {
         // The table keeps every path alive, so a pointer is never reused while it is a key.
@@ -699,7 +708,10 @@ impl<'a> Bake<'a> {
     /// around it (`el` is already placed in them), carries an alpha offset. Offsets that cancel
     /// out when composed read as zero, as the evaluator's composed colour does; only a nonzero
     /// offset on the element itself or the composed colour keeps its paints apart.
-    fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, out: &mut Vec<Value>, (alpha_offset, depth): (bool, usize)) {
+    /// `next` is the fade (its bits) of the element after this one, when that is a merged raw
+    /// piece: a merged piece is in a run only with the piece after it or the one before it
+    /// (as the evaluator decides, see `next_fade` there).
+    fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, out: &mut Vec<Value>, (alpha_offset, depth): (bool, usize), next: Option<u32>) {
         if !el.transform.is_finite() {
             return;
         }
@@ -726,23 +738,34 @@ impl<'a> Bake<'a> {
                 // a cancelled offset.
                 let fade = (!alpha_offset).then(|| el.color.transform().alpha_factor()).flatten().filter(|a| *a < 1.0 - 1e-4);
                 let run = match fade {
-                    // A merged raw piece joins the run before it at the same fade.
-                    Some(a) if s.merge => {
-                        let id = match self.fade_run {
-                            Some((id, bits)) if bits == a.to_bits() => id,
-                            _ => {
-                                self.next_fade_run += 1;
-                                self.next_fade_run
+                    Some(a) => {
+                        let bits = a.to_bits();
+                        // A merged raw piece joins the run before it at the same fade.
+                        let joins = matches!(self.fade_run, Some((_, b)) if b == bits);
+                        // A lone merged piece (no piece after it at this fade, none before it
+                        // to join) needs no group, as the evaluator leaves it.
+                        let run_piece = s.merge && (next == Some(bits) || joins);
+                        // A filled, stroked shape fades as one, merged or not (the evaluator's rule).
+                        if run_piece || (s.fill.is_some() && s.stroke.is_some()) {
+                            let id = match self.fade_run {
+                                Some((id, b)) if s.merge && joins && b == bits => id,
+                                _ => {
+                                    self.next_fade_run += 1;
+                                    self.next_fade_run
+                                }
+                            };
+                            if s.merge {
+                                self.fade_run = Some((id, bits));
                             }
-                        };
-                        self.fade_run = Some((id, a.to_bits()));
-                        Some(id)
+                            Some(id)
+                        } else {
+                            if s.merge {
+                                self.fade_run = None;
+                            }
+                            None
+                        }
                     }
-                    Some(_) if s.fill.is_some() && s.stroke.is_some() => {
-                        self.next_fade_run += 1;
-                        Some(self.next_fade_run)
-                    }
-                    _ => {
+                    None => {
                         if s.merge {
                             self.fade_run = None;
                         }
@@ -774,14 +797,16 @@ impl<'a> Bake<'a> {
                 // groups included: walk the members here instead of flattening them, so each
                 // authored group ends the run and its alpha offset stays in context.
                 if depth < MAX_GROUP_DEPTH {
-                    for m in el.kind.group_members() {
+                    let members = el.kind.group_members();
+                    for (i, m) in members.iter().enumerate() {
                         // `el` is placed, so its colour already composes every group above it:
                         // offsets that cancel out up there read as zero here, as in the evaluator.
                         let offset = el.color.transform().add[3] != 0.0 || m.color.transform().add[3] != 0.0;
-                        let mut placed = (*m).clone();
+                        let mut placed = (**m).clone();
                         placed.transform = el.transform.mul(&m.transform);
                         placed.color = el.color.nested(&m.color);
-                        self.element(&placed, layer, f, start, out, (offset, depth + 1));
+                        let next = members.get(i + 1).and_then(|n| merged_fade_bits(n));
+                        self.element(&placed, layer, f, start, out, (offset, depth + 1), next);
                     }
                 }
                 // Leaving the group ends the run too: the members' last run is the group's,
@@ -965,8 +990,9 @@ impl<'a> Bake<'a> {
                 let mut any = false;
                 if let Some((start, els)) = evaluate_shown(layer, f, walk.as_ref(), self.doc.stage.fps) {
                     any = !els.is_empty();
-                    for el in els.iter() {
-                        self.element(el, layer, f, start, &mut items, (el.color.transform().add[3] != 0.0, 0));
+                    for (i, el) in els.iter().enumerate() {
+                        let next = els.get(i + 1).and_then(|n| merged_fade_bits(n));
+                        self.element(el, layer, f, start, &mut items, (el.color.transform().add[3] != 0.0, 0), next);
                     }
                 }
                 // (A layer drawn as a group stays when it has elements, drawing or not: it is
