@@ -278,6 +278,148 @@ fn write_new_disk(path: &Path, write: impl FnOnce(&mut std::fs::File) -> io::Res
     }
 }
 
+/// The file a write to `path` replaces: `path` itself, or the file its symbolic-link chain points
+/// to (a relative link resolves beside the link). A link to a file that is not there yet resolves
+/// to that file, so the write creates it and the link then points at it. The in-memory store has
+/// no links, so there `path` stands. Saves and exports both write through links this way: renaming
+/// over a link would replace it with a regular file and leave its target unchanged.
+pub fn resolve_links(path: &Path) -> io::Result<PathBuf> {
+    if in_memory() {
+        return Ok(path.to_path_buf());
+    }
+    let mut target = path.to_path_buf();
+    // The same bound the operating system puts on following links: forty traversals, and the
+    // path they land on may still be the file itself.
+    for _ in 0..40 {
+        let Ok(link) = std::fs::read_link(&target) else { return Ok(target) };
+        target = if link.is_absolute() { link } else { target.parent().map_or_else(|| link.clone(), |dir| dir.join(&link)) };
+    }
+    if std::fs::read_link(&target).is_err() {
+        return Ok(target);
+    }
+    Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is a loop of symbolic links", path.display())))
+}
+
+/// A file written in full beside its destination but not yet put there. [`stage`] makes it and
+/// [`Staged::commit`] or [`commit_all`] moves it over the destination. Dropped without a commit,
+/// it removes its temporary file, so a failed export leaves the previous file and no litter.
+pub struct Staged {
+    dest: PathBuf,
+    tmp: PathBuf,
+    committed: bool,
+}
+
+/// Writes the new contents of `dest` to a hidden temporary file beside it, created exclusively
+/// (`fill` writes them; on disk they are flushed and synced before this returns). Nothing at
+/// `dest` changes until the [`Staged`] file is committed, so a failure in `fill` (a full disk, a
+/// render or encoder error) leaves the previous file byte for byte. Links are written through, as
+/// a save writes them ([`resolve_links`]).
+pub fn stage<E: From<io::Error>>(dest: &Path, fill: impl FnOnce(&mut dyn io::Write) -> Result<(), E>) -> Result<Staged, E> {
+    let dest = resolve_links(dest)?;
+    check(&dest, Access::Write)?;
+    let tmp_name = format!(".anicraft-out-{}.tmp", random_suffix());
+    let tmp = dest.parent().map_or_else(|| PathBuf::from(&tmp_name), |dir| dir.join(&tmp_name));
+    check(&tmp, Access::Write)?;
+    if in_memory() {
+        let mut data = Vec::new();
+        fill(&mut data)?;
+        mem(|m| m.write(&tmp, data)).unwrap_or(Ok(()))?;
+        return Ok(Staged { dest, tmp, committed: false });
+    }
+    let file = std::fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
+    // Created before `fill` runs, so a failure in `fill` removes the partial file on the way out.
+    let staged = Staged { dest, tmp, committed: false };
+    let mut out = io::BufWriter::new(file);
+    fill(&mut out)?;
+    io::Write::flush(&mut out)?;
+    out.get_ref().sync_all()?;
+    Ok(staged)
+}
+
+/// Writes `data` to `path` through a staged file: if the write fails, the previous file stays
+/// whole and no temporary file is left (see [`stage`]).
+pub fn write_staged(path: &Path, data: &[u8]) -> io::Result<()> {
+    stage::<io::Error>(path, |w| io::Write::write_all(w, data))?.commit()
+}
+
+impl Staged {
+    /// Puts the file at the destination, replacing what is there in one step.
+    pub fn commit(mut self) -> io::Result<()> {
+        self.put_in_place()
+    }
+
+    fn put_in_place(&mut self) -> io::Result<()> {
+        rename(&self.tmp, &self.dest)?;
+        self.committed = true;
+        Ok(())
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        if !self.committed {
+            let _ = remove_file(&self.tmp);
+        }
+    }
+}
+
+/// Puts several staged files in place together: all of them, or none. Each old file is moved
+/// aside first; if a later step fails, the files already put in place are removed and their old
+/// versions moved back. A crash between the steps can leave an old version under its hidden
+/// `.anicraft-old-` name beside the destination, but never a destination that mixes old and new.
+pub fn commit_all(files: &mut [Staged]) -> io::Result<()> {
+    if let [only] = files {
+        return only.put_in_place();
+    }
+    let mut backs: Vec<Option<PathBuf>> = Vec::with_capacity(files.len());
+    let mut failure = None;
+    for f in files.iter_mut() {
+        match put_aside_and_in(f) {
+            Ok(back) => backs.push(back),
+            Err(e) => {
+                failure = Some(e);
+                break;
+            }
+        }
+    }
+    if let Some(e) = failure {
+        // Newest first: each put-in-place file is removed, and its old version moved back.
+        for (f, back) in files.iter().zip(backs.iter()).rev() {
+            let _ = remove_file(&f.dest);
+            if let Some(back) = back {
+                let _ = rename(back, &f.dest);
+            }
+        }
+        return Err(e);
+    }
+    for back in backs.into_iter().flatten() {
+        let _ = remove_file(&back);
+    }
+    Ok(())
+}
+
+/// Moves the old file at the destination aside, then puts `f` there; the old file's new name is
+/// returned, or `None` when there was no file to move. A failed put puts the old file back.
+fn put_aside_and_in(f: &mut Staged) -> io::Result<Option<PathBuf>> {
+    let back = if is_file(&f.dest) {
+        let name = format!(".anicraft-old-{}", random_suffix());
+        let back = f.dest.parent().map_or_else(|| PathBuf::from(&name), |dir| dir.join(&name));
+        rename(&f.dest, &back)?;
+        Some(back)
+    } else {
+        None
+    };
+    match f.put_in_place() {
+        Ok(()) => Ok(back),
+        Err(e) => {
+            if let Some(back) = &back {
+                let _ = rename(back, &f.dest);
+            }
+            Err(e)
+        }
+    }
+}
+
 /// 16 hex digits an outsider can't guess (the standard library's randomly seeded hasher), for
 /// temporary file names.
 pub fn random_suffix() -> String {
@@ -514,5 +656,84 @@ mod tests {
         .join()
         .unwrap();
         assert!(!in_memory(), "other threads keep the disk");
+    }
+
+    /// A write that fails partway leaves the previous file byte for byte and no temporary file.
+    #[test]
+    fn a_staged_write_that_fails_partway_keeps_the_old_file() {
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-{}-{}", std::process::id(), random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("out.png");
+        std::fs::write(&f, b"old").unwrap();
+        let failed = stage::<io::Error>(&f, |w| {
+            io::Write::write_all(w, b"half")?;
+            Err(io::Error::other("the disk filled up"))
+        });
+        assert!(failed.is_err());
+        assert_eq!(std::fs::read(&f).unwrap(), b"old");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temporary file is left");
+        // A staged write that commits replaces the file, and leaves nothing else.
+        write_staged(&f, b"new").unwrap();
+        assert_eq!(std::fs::read(&f).unwrap(), b"new");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Two staged files go in place together: when the second cannot be put in place, the first
+    /// goes back to its old version.
+    #[test]
+    fn a_pair_whose_second_file_cannot_be_put_in_place_keeps_both_old_files() {
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-{}-{}", std::process::id(), random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.png"), dir.join("b.json"));
+        std::fs::write(&a, b"old a").unwrap();
+        std::fs::create_dir(&b).unwrap();
+        let mut files = vec![
+            stage::<io::Error>(&a, |w| io::Write::write_all(w, b"new a")).unwrap(),
+            stage::<io::Error>(&b, |w| io::Write::write_all(w, b"new b")).unwrap(),
+        ];
+        assert!(commit_all(&mut files).is_err());
+        drop(files);
+        assert_eq!(std::fs::read(&a).unwrap(), b"old a");
+        assert!(b.is_dir());
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no temporary or old-version file is left");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_pair_that_commits_replaces_both_and_leaves_nothing_behind() {
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-{}-{}", std::process::id(), random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.png"), dir.join("a.json"));
+        std::fs::write(&a, b"old a").unwrap();
+        std::fs::write(&b, b"old b").unwrap();
+        let mut files = vec![
+            stage::<io::Error>(&a, |w| io::Write::write_all(w, b"new a")).unwrap(),
+            stage::<io::Error>(&b, |w| io::Write::write_all(w, b"new b")).unwrap(),
+        ];
+        commit_all(&mut files).unwrap();
+        assert_eq!((std::fs::read(&a).unwrap(), std::fs::read(&b).unwrap()), (b"new a".to_vec(), b"new b".to_vec()));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "the old versions are gone");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_failed_staged_write_in_memory_keeps_the_old_file() {
+        std::thread::spawn(|| {
+            use_memory();
+            put(Path::new("out/a.png"), b"old".to_vec()).unwrap();
+            let failed = stage::<io::Error>(Path::new("out/a.png"), |w| {
+                io::Write::write_all(w, b"half")?;
+                Err(io::Error::other("the encoder stopped"))
+            });
+            assert!(failed.is_err());
+            assert_eq!(read(Path::new("out/a.png")).unwrap(), b"old");
+            assert_eq!(list(Path::new("out"), 10).len(), 1, "no temporary file is left");
+            write_staged(Path::new("out/a.png"), b"new").unwrap();
+            assert_eq!(read(Path::new("out/a.png")).unwrap(), b"new");
+            assert_eq!(take_written(), vec![(PathBuf::from("out").join("a.png"), b"new".to_vec())], "only the committed file is handed back");
+        })
+        .join()
+        .unwrap();
     }
 }

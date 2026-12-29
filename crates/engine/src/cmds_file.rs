@@ -311,15 +311,57 @@ pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Whether `path` names a Lottie animation: a `.lottie` (dotLottie) archive, or a `.json` file
-/// that holds one (ADR 0146).
+/// that holds one (ADR 0146). A `.json` is Lottie when its top level has `layers` and no
+/// `format` (a native .anicraft file's envelope), wherever `layers` falls in the file.
 pub(crate) fn is_lottie(path: &std::path::Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase);
     match ext.as_deref() {
         Some("lottie") => true,
-        Some("json") => crate::vfs::read_bounded(path, 1 << 20)
-            .is_ok_and(|head| head.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'{') && head.windows(8).any(|w| w == b"\"layers\"")),
+        // Read up to the Lottie size limit, so the whole file is seen and a larger one is refused
+        // by the Lottie reader with its own message.
+        Some("json") => crate::vfs::read_bounded(path, anicraft_lottie::MAX_DOTLOTTIE_BYTES).is_ok_and(|bytes| lottie_shaped(&bytes)),
         _ => false,
     }
+}
+
+/// The shape of a `.json` file's bytes, from its top-level keys (a value is skipped, not built).
+fn lottie_shaped(bytes: &[u8]) -> bool {
+    match top_level_keys(bytes) {
+        Some(keys) => keys.iter().any(|k| k == "layers") && !keys.iter().any(|k| k == "format"),
+        // Not valid JSON, or cut short at the size limit: Lottie when it looks like one, so the
+        // Lottie reader reports the damage. A native file always has its `format` key.
+        None => contains(bytes, b"\"layers\"") && !contains(bytes, b"\"format\""),
+    }
+}
+
+fn contains(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// The keys of a JSON object's top level, or `None` when the bytes are not one whole object.
+fn top_level_keys(bytes: &[u8]) -> Option<Vec<String>> {
+    struct Keys(Vec<String>);
+    impl<'de> serde::Deserialize<'de> for Keys {
+        fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+            struct Object;
+            impl<'de> serde::de::Visitor<'de> for Object {
+                type Value = Keys;
+                fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                    f.write_str("a JSON object")
+                }
+                fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> std::result::Result<Keys, A::Error> {
+                    let mut keys = Vec::new();
+                    while let Some(key) = map.next_key::<String>()? {
+                        keys.push(key);
+                        map.next_value::<serde::de::IgnoredAny>()?;
+                    }
+                    Ok(Keys(keys))
+                }
+            }
+            d.deserialize_map(Object)
+        }
+    }
+    serde_json::from_slice::<Keys>(bytes).ok().map(|k| k.0)
 }
 
 /// Opens a Lottie or dotLottie animation as a new, unsaved document, as an Animate file is
@@ -382,14 +424,25 @@ pub fn render_png_noting(doc: &Document, frame: u32, scale: f32, background: boo
     Ok(pm.encode_png()?)
 }
 
+/// The movie frame for `frame` of the current scene (0 is the scene's first frame). A frame past
+/// the scene's end is an error, not the next scene's frame: every single-frame export shares this
+/// rule (the movie-wide `from`/`to` ranges do not use it).
+fn scene_frame(s: &Session, frame: u32) -> Result<u32> {
+    if frame >= s.frame_count() {
+        return Err(EngineError::Param(format!("frame {} is past the end (the timeline has {} frames)", u64::from(frame) + 1, s.frame_count())));
+    }
+    Ok(s.doc.scene_start(s.scene).saturating_add(frame))
+}
+
 fn export_png(s: &mut Session, p: &Value) -> Result<Value> {
     let path = PathBuf::from(str_req(p, "path")?);
     let frame = opt_u32(p, "frame")?.unwrap_or(s.frame);
+    let movie_frame = scene_frame(s, frame)?;
     // `frame` is within the current scene; the renderer takes movie frames.
     let cut = LeftOut::default();
     let background = opt_bool(p, "background")?.unwrap_or(true);
-    let bytes = render_png_noting(&s.doc, s.doc.scene_start(s.scene).saturating_add(frame), scale_param(p)?, background, &cut)?;
-    crate::vfs::write(&path, &bytes)?;
+    let bytes = render_png_noting(&s.doc, movie_frame, scale_param(p)?, background, &cut)?;
+    crate::vfs::write_staged(&path, &bytes)?;
     Ok(cut.noted(json!({"written": path.display().to_string(), "bytes": bytes.len(), "frame": frame})))
 }
 
@@ -769,12 +822,10 @@ pub fn frame_svg_noting(doc: &Document, frame: u32, cut: &LeftOut) -> String {
 fn export_svg(s: &mut Session, p: &Value) -> Result<Value> {
     let path = PathBuf::from(str_req(p, "path")?);
     let frame = opt_u32(p, "frame")?.unwrap_or(s.frame);
-    if frame >= s.frame_count() {
-        return Err(EngineError::Param(format!("frame {} is past the end (the timeline has {} frames)", u64::from(frame) + 1, s.frame_count())));
-    }
+    let movie_frame = scene_frame(s, frame)?;
     let cut = LeftOut::default();
-    let svg = frame_svg_noting(&s.doc, s.doc.scene_start(s.scene).saturating_add(frame), &cut);
-    crate::vfs::write(&path, svg.as_bytes())?;
+    let svg = frame_svg_noting(&s.doc, movie_frame, &cut);
+    crate::vfs::write_staged(&path, svg.as_bytes())?;
     Ok(cut.noted(json!({"written": path.display().to_string(), "bytes": svg.len(), "frame": frame})))
 }
 
@@ -827,7 +878,8 @@ fn export_sprite_sheet(s: &mut Session, p: &Value) -> Result<Value> {
         .collect::<Result<_>>()?;
     let mut sheet = anicraft_render::Pixmap::new(sheet_w as u32, sheet_h as u32)?;
     let stride = sheet_w as usize;
-    let delays = gif_delays(n, doc.stage.fps);
+    // Every frame is kept: the sheet's own durations are in milliseconds, so nothing is resampled.
+    let durations = frame_durations_ms(n, doc.stage.fps);
     let stem = path.file_stem().map_or_else(|| "frame".to_string(), |x| x.to_string_lossy().into_owned());
     let mut map = serde_json::Map::new();
     for (k, pm) in frames.iter().enumerate() {
@@ -839,7 +891,7 @@ fn export_sprite_sheet(s: &mut Session, p: &Value) -> Result<Value> {
                 dst.copy_from_slice(src);
             }
         }
-        let ms = u32::from(delays.get(k).copied().unwrap_or(4)) * 10;
+        let ms = durations.get(k).copied().unwrap_or_default();
         map.insert(
             format!("{stem}_{:04}", from as usize + k + 1),
             json!({
@@ -868,8 +920,12 @@ fn export_sprite_sheet(s: &mut Session, p: &Value) -> Result<Value> {
     });
     let json_path = path.with_extension("json");
     let text = serde_json::to_string_pretty(&atlas).map_err(|e| EngineError::Format(e.to_string()))?;
-    crate::vfs::write(&path, &png)?;
-    crate::vfs::write(&json_path, text)?;
+    // Both members are staged before either is put in place, so a failure leaves the old pair.
+    let mut members = vec![
+        crate::vfs::stage::<std::io::Error>(&path, |w| std::io::Write::write_all(w, &png))?,
+        crate::vfs::stage::<std::io::Error>(&json_path, |w| std::io::Write::write_all(w, text.as_bytes()))?,
+    ];
+    crate::vfs::commit_all(&mut members)?;
     Ok(cut.noted(json!({"written": path.display().to_string(), "map": json_path.display().to_string(), "frames": n, "columns": cols, "rows": rows, "width": sheet_w, "height": sheet_h})))
 }
 
@@ -1158,7 +1214,7 @@ fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {
     for batch in frames.chunks(64) {
         let pngs = batch.par_iter().map(|&f| render_png_noting(doc, f, scale, background, &cut)).collect::<Result<Vec<_>>>()?;
         for (f, png) in batch.iter().zip(pngs) {
-            crate::vfs::write(&dir.join(format!("frame_{:05}.png", f + 1)), png)?;
+            crate::vfs::write_staged(&dir.join(format!("frame_{:05}.png", f + 1)), &png)?;
             files += 1;
         }
         crate::publish::tick(job, batch.len() as u64)?;
@@ -1189,7 +1245,7 @@ fn export_svg_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         let svgs: Vec<String> = batch.par_iter().map(|&f| frame_svg_noting(doc, f, &cut)).collect();
         for (f, svg) in batch.iter().zip(svgs) {
             bytes = bytes.saturating_add(svg.len() as u64);
-            crate::vfs::write(&dir.join(format!("frame_{:05}.svg", f + 1)), svg.as_bytes())?;
+            crate::vfs::write_staged(&dir.join(format!("frame_{:05}.svg", f + 1)), svg.as_bytes())?;
             files += 1;
         }
         crate::publish::tick(job, batch.len() as u64)?;
@@ -1200,17 +1256,59 @@ fn export_svg_sequence(s: &mut Session, p: &Value) -> Result<Value> {
 /// Largest GIF we produce (frames × pixels), keeping memory and time bounded.
 const MAX_GIF_PIXELS: u64 = 600 * 1280 * 720;
 
-/// Per-frame delays in 1/100 s that add up to the exact running time (error carried forward),
-/// never below 2 cs (browsers slow down shorter delays).
+/// The frame rate a timing uses: a missing or nonsense one counts as 24.
+fn timing_fps(fps: f32) -> f64 {
+    f64::from(if fps.is_finite() && fps > 0.0 { fps } else { 24.0 })
+}
+
+/// Per-frame GIF delays in 1/100 s that add up to the exact running time (error carried forward),
+/// never below 2 cs (browsers slow down shorter delays). Only right up to 50 fps, where every
+/// frame's own delay is 2 cs or more: see [`gif_frames`].
 pub fn gif_delays(frames: usize, fps: f32) -> Vec<u16> {
-    let fps = if fps.is_finite() && fps > 0.0 { fps } else { 24.0 };
+    let fps = timing_fps(fps);
     (0..frames)
         .map(|i| {
-            let t0 = (i as f64 * 100.0 / f64::from(fps)).round();
-            let t1 = ((i + 1) as f64 * 100.0 / f64::from(fps)).round();
-            ((t1 - t0) as u16).max(2)
+            let t0 = (i as f64 * 100.0 / fps).round();
+            let t1 = ((i + 1) as f64 * 100.0 / fps).round();
+            u16::try_from(((t1 - t0) as u64).max(2)).unwrap_or(u16::MAX)
         })
         .collect()
+}
+
+/// The frames a GIF shows, as (offset from its first movie frame, delay in 1/100 s), for `frames`
+/// movie frames at `fps`. A GIF delay is a whole number of centiseconds and browsers slow down
+/// delays under 2 cs, so a frame can't be shown for less. Up to 50 fps every frame is kept with
+/// its own delay. Above 50 fps the GIF keeps fewer frames, each shown for 2 cs or more, and takes
+/// each one from the movie at the moment its span starts: the motion keeps its pace, the first
+/// frame is kept, and the running time stays within 1 cs of the movie's.
+pub fn gif_frames(frames: usize, fps: f32) -> Vec<(usize, u16)> {
+    if frames == 0 {
+        return Vec::new();
+    }
+    let fps = timing_fps(fps);
+    if fps <= 50.0 {
+        return gif_delays(frames, fps as f32).into_iter().enumerate().collect();
+    }
+    // The whole running time in whole centiseconds (at least 2, one frame's minimum), split into
+    // spans of at least 2 cs: as many as fit.
+    let total = ((frames as f64) * 100.0 / fps).round().max(2.0) as u64;
+    let shown = (total / 2).max(1);
+    (0..shown)
+        .map(|k| {
+            let (start, end) = (k * total / shown, (k + 1) * total / shown);
+            // The movie frame on screen when the span starts (the epsilon keeps an exact boundary).
+            let movie = ((start as f64) * fps / 100.0 + 1e-9).floor() as usize;
+            (movie.min(frames - 1), u16::try_from(end - start).unwrap_or(u16::MAX))
+        })
+        .collect()
+}
+
+/// Per-frame durations in whole milliseconds for a sprite sheet's frame map. Cumulative rounding
+/// keeps the total at the running time within 1 ms at any rate, so no frame is dropped or held.
+pub fn frame_durations_ms(frames: usize, fps: f32) -> Vec<u32> {
+    let fps = timing_fps(fps);
+    let at = |i: usize| ((i as f64) * 1000.0 / fps).round() as u64;
+    (0..frames).map(|i| u32::try_from(at(i + 1) - at(i)).unwrap_or(u32::MAX)).collect()
 }
 
 /// The movie as a Lottie (JSON) animation, keyed with eases and equal to `evaluate` at every
@@ -1226,7 +1324,7 @@ fn export_lottie(s: &mut Session, p: &Value) -> Result<Value> {
     let background = opt_bool(p, "background")?.unwrap_or(false);
     let name: String = path.file_stem().map_or_else(|| "AniCraft".into(), |n| n.to_string_lossy().chars().take(128).collect());
     let out = anicraft_render::lottie::to_lottie(&s.doc, &name, from, to, background);
-    crate::vfs::write(&path, out.json.as_bytes())?;
+    crate::vfs::write_staged(&path, out.json.as_bytes())?;
     let summary = if out.report.is_empty() {
         String::new()
     } else {
@@ -1253,7 +1351,7 @@ fn export_html(s: &mut Session, p: &Value) -> Result<Value> {
     for (note, n) in embedded.notes {
         out.report.insert(note, n);
     }
-    crate::vfs::write(&path, out.html.as_bytes())?;
+    crate::vfs::write_staged(&path, out.html.as_bytes())?;
     let summary = if out.report.is_empty() {
         String::new()
     } else {
@@ -1293,20 +1391,21 @@ fn export_gif(s: &mut Session, p: &Value) -> Result<Value> {
     let view = View::stage(&s.doc, scale);
     let (w, h) = (u16::try_from(view.width), u16::try_from(view.height));
     let (Ok(w), Ok(h)) = (w, h) else { return Err(EngineError::Param("GIF frames are limited to 65535 px per side".into())) };
-    let n = (to - from + 1) as u64;
-    if n * u64::from(w) * u64::from(h) > MAX_GIF_PIXELS {
-        return Err(EngineError::Param(format!("that GIF would be too large ({n} frames at {w}×{h}); lower 'scale' or the frame range")));
+    let n = (to - from + 1) as usize;
+    // Above 50 fps only the frames the GIF can show are rendered (see `gif_frames`).
+    let picks = gif_frames(n, s.doc.stage.fps);
+    let shown = picks.len() as u64;
+    if shown * u64::from(w) * u64::from(h) > MAX_GIF_PIXELS {
+        return Err(EngineError::Param(format!("that GIF would be too large ({shown} frames at {w}×{h}); lower 'scale' or the frame range")));
     }
     // Render and colour-quantize frames in parallel; encode in order.
     let doc = &s.doc;
     let job = s.job.as_deref();
-    let delays = gif_delays(n as usize, doc.stage.fps);
     let cut = LeftOut::default();
-    let frames: Vec<(craft_gif::write::PreparedFrame, u16)> = (from..to.saturating_add(1))
+    let frames: Vec<(craft_gif::write::PreparedFrame, u16)> = picks
         .into_par_iter()
-        .zip(delays.into_par_iter())
-        .map(|(f, delay)| {
-            let (pm, _) = render(&cut.evaluate(doc, f), &view)?;
+        .map(|(offset, delay)| {
+            let (pm, _) = render(&cut.evaluate(doc, from.saturating_add(offset as u32)), &view)?;
             let rgba = pm.to_rgba8();
             let frame = craft_gif::write::prepare_frame(u32::from(w), u32::from(h), rgba, 10)
                 .map_err(|e| EngineError::Format(e.to_string()))?;
@@ -1314,17 +1413,20 @@ fn export_gif(s: &mut Session, p: &Value) -> Result<Value> {
             Ok((frame, delay))
         })
         .collect::<Result<Vec<_>>>()?;
-    let mut bytes = Vec::new();
-    {
+    // The frames not shown count toward a publish's progress too.
+    crate::publish::tick(job, (n as u64).saturating_sub(shown))?;
+    // Staged: an encoder failure part-way leaves the previous GIF whole.
+    crate::vfs::stage::<EngineError>(&path, |out| {
         let opts = craft_gif::write::Options { loop_forever: looping, ..Default::default() };
-        let mut enc = craft_gif::write::AnimationWriter::new(&mut bytes, u32::from(w), u32::from(h), opts)
-            .map_err(|e| EngineError::Format(e.to_string()))?;
+        let mut enc = craft_gif::write::AnimationWriter::new(out, u32::from(w), u32::from(h), opts).map_err(|e| EngineError::Format(e.to_string()))?;
         for (fr, delay) in frames {
             enc.write_prepared_frame(fr, delay).map_err(|e| EngineError::Format(e.to_string()))?;
         }
-    }
-    crate::vfs::write(&path, &bytes)?;
-    Ok(cut.noted(json!({"written": path.display().to_string(), "frames": n, "bytes": bytes.len(), "width": w, "height": h})))
+        Ok(())
+    })?
+    .commit()?;
+    let bytes = crate::vfs::len(&path)?;
+    Ok(cut.noted(json!({"written": path.display().to_string(), "frames": shown, "movie_frames": n, "bytes": bytes, "width": w, "height": h})))
 }
 
 fn set_stage(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1398,5 +1500,115 @@ mod tests {
         })
         .join()
         .unwrap();
+    }
+
+    /// A single-frame export names a frame of the current scene: its last frame is written, and a
+    /// frame past the scene's end is refused rather than drawn from the next scene (PNG and SVG).
+    #[test]
+    fn single_frame_exports_stop_at_the_scene_end() {
+        std::thread::spawn(|| {
+            crate::vfs::use_memory();
+            let mut s = Session::new(sample::demo());
+            s.execute("scene.new", &json!({})).unwrap();
+            s.execute("scene.select", &json!({"scene": 0})).unwrap();
+            let count = s.frame_count();
+            assert!(count >= 2, "the demo scene has frames to test with");
+            for (cmd, path) in [("file.export_png", "edge.png"), ("file.export_svg", "edge.svg")] {
+                let err = s.execute(cmd, &json!({"path": path, "frame": count, "scale": 0.1})).unwrap_err();
+                assert!(err.to_string().contains(&format!("the timeline has {count} frames")), "{cmd}: {err}");
+                assert!(!crate::vfs::exists(std::path::Path::new(path)), "{cmd} wrote a file for a frame past the scene");
+                s.execute(cmd, &json!({"path": path, "frame": count - 1, "scale": 0.1})).unwrap();
+                assert!(crate::vfs::exists(std::path::Path::new(path)), "{cmd} refused the last frame");
+            }
+            // The last frame of the first scene is that scene's own picture.
+            assert_eq!(crate::vfs::read(std::path::Path::new("edge.png")).unwrap(), render_png(&s.doc, count - 1, 0.1).unwrap());
+        })
+        .join()
+        .unwrap();
+    }
+
+    /// A sprite sheet is a pair: when its frame map can't be put in place, the old sheet stays
+    /// with the old map and no temporary file is left.
+    #[test]
+    fn a_sprite_sheet_whose_map_cannot_be_written_keeps_the_old_pair() {
+        let dir = std::env::temp_dir().join(format!("anicraft-sheet-pair-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sheet = dir.join("ball.png");
+        std::fs::write(&sheet, b"old sheet").unwrap();
+        // The map's name is a folder, so the second member cannot be put in place.
+        std::fs::create_dir(dir.join("ball.json")).unwrap();
+        let mut s = Session::new(sample::demo());
+        let p = json!({"path": sheet.display().to_string(), "to": 2, "scale": 0.1, "confirm": true});
+        assert!(s.execute("file.export_sprite_sheet", &p).is_err());
+        assert_eq!(std::fs::read(&sheet).unwrap(), b"old sheet", "the old sheet stays with the old map");
+        let mut names: Vec<String> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        names.sort();
+        assert_eq!(names, vec!["ball.json".to_string(), "ball.png".to_string()], "no temporary or backup file is left");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Timing above 50 fps: a GIF keeps its running time within a centisecond and shows each frame
+    /// it keeps for 2 cs or more; a sprite sheet keeps its running time within a millisecond.
+    #[test]
+    fn gif_and_sheet_timing_keep_the_running_time_at_high_rates() {
+        for fps in [24.0f32, 30.0, 50.0, 60.0, 120.0, 240.0] {
+            for seconds in [1usize, 2] {
+                let frames = fps as usize * seconds;
+                let exact_cs = frames as f64 * 100.0 / f64::from(fps);
+                let shown = gif_frames(frames, fps);
+                let total: u32 = shown.iter().map(|&(_, d)| u32::from(d)).sum();
+                assert!((f64::from(total) - exact_cs).abs() <= 1.0, "{fps} fps, {frames} frames: {total} cs for {exact_cs:.2} cs");
+                assert!(shown.iter().all(|&(_, d)| d >= 2), "{fps} fps: every shown frame lasts 2 cs or more");
+                assert_eq!(shown.first().map(|&(at, _)| at), Some(0), "{fps} fps: the first frame is kept");
+                assert!(shown.windows(2).all(|w| w[0].0 < w[1].0), "{fps} fps: the frames come in order");
+                assert!(shown.iter().all(|&(at, _)| at < frames), "{fps} fps: every frame kept is in the movie");
+                if fps > 50.0 {
+                    assert!(shown.len() < frames, "{fps} fps: the GIF keeps fewer frames than the movie has");
+                }
+                let exact_ms = frames as f64 * 1000.0 / f64::from(fps);
+                let sheet: u32 = frame_durations_ms(frames, fps).iter().sum();
+                assert!((f64::from(sheet) - exact_ms).abs() <= 1.0, "{fps} fps, {frames} frames: {sheet} ms for {exact_ms:.2} ms");
+            }
+        }
+    }
+
+    /// A Lottie whose `layers` come after the first megabyte still opens as Lottie, and a native
+    /// document named `.json` still opens as a native document.
+    #[test]
+    fn lottie_is_recognised_by_structure_not_by_where_layers_fall() {
+        let dir = std::env::temp_dir().join(format!("anicraft-lottie-shape-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let shape = json!({"ty": "gr", "it": [
+            {"ty": "el", "p": {"a": 0, "k": [0, 0]}, "s": {"a": 0, "k": [30, 30]}},
+            {"ty": "fl", "c": {"a": 0, "k": [0, 0.5, 1, 1]}, "o": {"a": 0, "k": 100}},
+            {"ty": "tr", "p": {"a": 0, "k": [0, 0]}}
+        ]});
+        let layers = json!([{"ty": 4, "nm": "Ball", "ind": 1, "ip": 0, "op": 30, "ks": {"p": {"a": 0, "k": [50, 50]}}, "shapes": [shape]}]);
+        // A large asset first, so the animation's keys start past the first megabyte.
+        let padding = "x".repeat(1_500_000);
+        let late = format!(
+            r#"{{"assets": [{{"id": "pad", "p": "{padding}"}}], "fr": 30, "ip": 0, "op": 30, "w": 200, "h": 100, "layers": {layers}}}"#
+        );
+        let late_file = dir.join("late.json");
+        std::fs::write(&late_file, late).unwrap();
+        let mut s = Session::new(anicraft_doc::Document::default());
+        let info = s.execute("file.open", &json!({"path": late_file.display().to_string()})).unwrap();
+        assert_eq!((s.doc.stage.width, s.doc.stage.height), (200, 100), "{info}");
+        assert!(s.imported.is_some(), "opened as an imported animation");
+
+        // A native document saved as `.json` still opens as one.
+        let native = dir.join("native.json");
+        let mut made = Session::new(sample::demo());
+        made.execute("file.save", &json!({"path": native.display().to_string()})).unwrap();
+        let mut back = Session::new(anicraft_doc::Document::default());
+        back.execute("file.open", &json!({"path": native.display().to_string()})).unwrap();
+        assert!(back.imported.is_none(), "a native document is not an import");
+
+        // A broken Lottie reports itself as Lottie, not as a native document.
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, r#"{"fr": 30, "layers": [{"ty": 4"#).unwrap();
+        let err = Session::new(anicraft_doc::Document::default()).execute("file.open", &json!({"path": broken.display().to_string()})).unwrap_err();
+        assert!(err.to_string().contains("Lottie"), "{err}");
+        std::fs::remove_dir_all(&dir).ok();
     }
 }

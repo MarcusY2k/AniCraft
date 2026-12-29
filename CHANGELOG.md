@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+* **A failed image or web export keeps the file it would have replaced** (A10). Export Frame as
+  PNG or SVG, the PNG and SVG sequences, Export Animated GIF, Animated PNG and WebP, Export Lottie
+  Animation and Export HTML Canvas write each file in full beside the target first, then put it in
+  place. A write that fails part-way (a full disk, an encoder error) leaves the previous file
+  byte for byte and no temporary file. A sprite sheet's PNG and its frame map go in place together:
+  if the second can't be written, the first goes back to its old version.
+* **Animated GIF and sprite sheet timing above 50 fps** (A12). A GIF stores delays in whole
+  centiseconds and browsers slow down anything under 2 cs, so a 60 fps movie used to play about
+  a fifth too slowly, and 120 and 240 fps movies 2.4 and 4.8 times too slowly. Up to 50 fps a GIF is unchanged. Above 50 fps it keeps
+  fewer frames, each shown for 2 cs or more, taking each from the movie at the moment it starts,
+  so the running time stays within a centisecond of the movie's. Publish and the command line get
+  the same timing. A sprite sheet keeps every frame and writes each frame's duration in
+  milliseconds, rounded so the total matches the running time within a millisecond at any rate;
+  it used to write centiseconds, which could not represent 240 fps.
+* **Single-frame exports stop at the end of the current scene** (A14). Export Frame as PNG used to
+  draw the next scene's frame when the frame number ran past the scene's end, while Export Frame as
+  SVG refused it. Both now refuse a frame past the current scene's last frame, and name the frame
+  and the scene's frame count. Movie-wide ranges (`from`, `to`) are unchanged.
+* **Lottie files open whatever the position of their layers** (A15). A `.json` file was taken for
+  a Lottie animation only if its first megabyte held the word `layers`, so one with large assets
+  first fell through to the native reader and failed with a misleading error. AniCraft now
+  recognises a Lottie by its top-level structure, up to the Lottie size limit. Native `.json`
+  documents still open as before, and a damaged Lottie file is reported as a Lottie file.
 * **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
   assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
   H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports

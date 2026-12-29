@@ -340,7 +340,7 @@ pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
     let json = to_json(doc)?;
     // Saving through a symlink writes the file it points at and keeps the link: renaming over
     // the link itself would replace it with a regular file and leave its target unchanged.
-    let path = &save_target(path)?;
+    let path = &crate::vfs::resolve_links(path)?;
     // Write next to the target, then rename: a crash mid-write never corrupts the old file.
     // The temp name is short, unguessable and created exclusively, so a planted file or symlink
     // can't redirect the write and a target with a long name stays within the filesystem's
@@ -355,27 +355,6 @@ pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
     Ok(())
 }
 
-/// The file a save to `path` replaces: `path` itself, or the file its symlink chain points at
-/// (a relative link resolves beside the link). A link to a file that is not there yet resolves
-/// to that file, so the save creates it and the link then points at the saved document. The
-/// in-memory store has no links, so there `path` stands. Writing the resolved file still goes
-/// through `vfs`, so an agent's automation roots refuse a target outside them.
-fn save_target(path: &std::path::Path) -> Result<std::path::PathBuf, EngineError> {
-    if crate::vfs::in_memory() {
-        return Ok(path.to_path_buf());
-    }
-    let mut target = path.to_path_buf();
-    // The same bound the operating system puts on following links: forty traversals, and the
-    // path they land on may still be the file itself.
-    for _ in 0..40 {
-        let Ok(link) = std::fs::read_link(&target) else { return Ok(target) };
-        target = if link.is_absolute() { link } else { target.parent().map_or_else(|| link.clone(), |dir| dir.join(&link)) };
-    }
-    if std::fs::read_link(&target).is_err() {
-        return Ok(target);
-    }
-    Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is a loop of symbolic links", path.display())).into())
-}
 
 #[cfg(test)]
 mod tests {
