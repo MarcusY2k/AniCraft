@@ -293,7 +293,7 @@ impl DocSaver {
         let changes = s.revision.saturating_sub(self.rev_at_copy);
         if self.due_now || due(unsaved_for, changes, s.in_gesture(), p) {
             // An `Arc` snapshot: O(1) here; serializing and writing happen on the worker.
-            self.outstanding = Some(saver.write(doc.clone(), s.path.as_deref()));
+            self.outstanding = Some(saver.write(doc.clone(), s.path.as_deref(), s.original_fingerprint()));
             self.has_copy = true;
             self.written = Some(state);
             self.rev_at_copy = s.revision;
@@ -437,32 +437,6 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     }
     let wake = app.recovery.doc.schedule(&app.s, &app.prefs, now);
     if app.recovery.doc.awaiting() {
-    let r = &mut app.recovery.doc;
-    let (doc, state) = app.s.committed_document();
-    let Some(saver) = &mut r.saver else { return };
-    if !app.prefs.autosave || !app.s.is_dirty() {
-        // Nothing to protect (saved, back at the saved state, a new document) or autosave off.
-        if r.has_copy {
-            r.outstanding = Some(saver.clear());
-            ctx.request_repaint_after(std::time::Duration::from_secs(1));
-            r.has_copy = false;
-            r.last_copy_at = None;
-        }
-        r.written = app.prefs.autosave.then_some(state);
-        r.rev_at_copy = app.s.revision;
-        r.dirty_since = None;
-        r.due_now = false;
-        return;
-    }
-    if r.written == Some(state) {
-        return;
-    }
-    let since = *r.dirty_since.get_or_insert(now);
-    let unsaved_for = now.saturating_duration_since(since).as_secs_f64();
-    let changes = app.s.revision.saturating_sub(r.rev_at_copy);
-    if r.due_now || due(unsaved_for, changes, app.s.in_gesture(), &app.prefs) {
-        // An `Arc` snapshot: O(1) here; serializing and writing happen on the worker.
-        r.outstanding = Some(saver.write(doc.clone(), app.s.path.as_deref(), app.s.original_fingerprint()));
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
     }
     if let Some(wake) = wake {
