@@ -528,9 +528,18 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"kept");
         let leftovers = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("anicraft-save-")).count();
         assert_eq!(leftovers, 0, "no temp file is left behind");
-        let mut perms = std::fs::metadata(&path).unwrap().permissions();
-        perms.set_readonly(false);
-        std::fs::set_permissions(&path, perms).unwrap();
+        // Writable again for cleanup, without making it world-writable on Unix.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        #[cfg(not(unix))]
+        {
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_readonly(false);
+            std::fs::set_permissions(&path, perms).unwrap();
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 
