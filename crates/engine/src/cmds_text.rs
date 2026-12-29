@@ -569,12 +569,13 @@ fn set_path(s: &mut Session, p: &Value) -> Result<Value> {
         let ElementKind::Text(t) = &e.kind else { continue };
         let Some(on) = &t.on_path else { continue };
         if release {
-            // Back to a line of text, its box where the text started along the path.
-            let start = t.outline.bounds().transformed(&e.transform);
+            // Measure the lettering in stage coordinates. At an angle the corners of a
+            // rotated bounding box need not be points on the transformed outline.
+            let start = t.outline.transformed(&e.transform).bounds();
             let (block, _, _) = lay_out_block(&TextBlock { on_path: None, width: None, ..(**t).clone() })?;
-            // The straight line has its own side bearing and ascender gap. Align the bounds after
-            // transforming them because a flip can put newly visible glyphs on the left.
-            let end = block.outline.bounds().transformed(&e.transform);
+            // The straight line has its own side bearing and ascender gap. A flip can
+            // also put letters that did not fit on the path on the left.
+            let end = block.outline.transformed(&e.transform).bounds();
             if start.min.is_finite() && end.min.is_finite() {
                 let delta = start.min - end.min;
                 e.transform = Affine::translate(delta.x, delta.y).mul(&e.transform);

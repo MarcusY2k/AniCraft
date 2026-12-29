@@ -334,18 +334,18 @@ fn releasing_transformed_text_keeps_the_stage_origin_when_more_glyphs_fit() {
     if !fonts() {
         return;
     }
-    for transform in ["modify.flip_h", "modify.rotate_ccw"] {
+    for (transform, args) in [("modify.flip_h", json!({})), ("modify.rotate_ccw", json!({})), ("element.set_transform", json!({"rotation": 45}))] {
         let (mut s, text, line) = text_and_line();
         run(&mut s, "element.select", json!({"ids": [text.0, line.0]}));
         run(&mut s, "text.attach_path", json!({"offset": 360}));
-        run(&mut s, transform, json!({}));
+        run(&mut s, transform, args);
         let (before, clipped) = text_of(&s, text);
-        let start = clipped.outline.bounds().transformed(&before);
+        let start = clipped.outline.transformed(&before).bounds();
         run(&mut s, "text.release_path", json!({}));
         let (after, whole) = text_of(&s, text);
         assert!(whole.outline.bounds().width() > clipped.outline.bounds().width());
         assert_eq!(&before.m[..4], &after.m[..4]);
-        let end = whole.outline.bounds().transformed(&after);
+        let end = whole.outline.transformed(&after).bounds();
         assert!((end.min.x - start.min.x).abs() < 1e-3 && (end.min.y - start.min.y).abs() < 1e-3, "{transform} moved {start:?} to {end:?}");
     }
 }
