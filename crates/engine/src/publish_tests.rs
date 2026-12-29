@@ -187,7 +187,8 @@ fn publish_writes_every_format_and_reports_once() {
     assert_eq!((u32::from(w), u32::from(h)), (view.width, view.height), "the GIF's scale");
     let sheet: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("walk_sheet.json")).unwrap()).unwrap();
     assert_eq!(sheet["frames"].as_object().unwrap().len(), 4);
-    assert_eq!(v["files"].as_array().unwrap().len(), 8);
+    // The three frames of the PNG sequence are listed one by one (the folder is not a file).
+    assert_eq!(v["files"].as_array().unwrap().len(), 10);
 
     // Publishing again replaces this session's own files without asking...
     run(&mut s, "file.publish", json!({"formats": ["svg"]}));
@@ -199,7 +200,7 @@ fn publish_writes_every_format_and_reports_once() {
     assert!(matches!(err, EngineError::NeedsConfirmation(_)), "{err}");
     assert!(err.to_string().contains("walk.html"), "{err}");
     let c = t.confirmation("file.publish", &json!({})).unwrap();
-    assert!(c.irreversible && c.message.contains("and 5 more"), "{}", c.message);
+    assert!(c.irreversible && c.message.contains("and 7 more"), "{}", c.message);
     run(&mut t, "file.publish", json!({"confirm": true}));
     assert!(t.confirmation("file.publish", &json!({})).is_none());
     let _ = std::fs::remove_dir_all(&dir);

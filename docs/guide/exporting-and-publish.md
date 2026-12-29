@@ -40,8 +40,8 @@ current frame for PNG and SVG stills. To choose frames, scale, looping or a back
 **Publish Settings** (below): you can turn on just the one format you need.
 
 If the file is already there, AniCraft asks before replacing it. A sprite sheet asks if either
-the PNG or its frame map is there, and a PNG or SVG sequence asks if the folder already holds
-exported frames of its kind.
+the PNG or its frame map is there, and a PNG or SVG sequence asks if a frame it would write is
+already there. An export never replaces the document it was made from, even when you confirm.
 
 ## Notes on each format
 
@@ -242,9 +242,9 @@ the other causes.
 ### Sprite sheet
 
 One PNG with the frames in a grid, and a `.json` frame map beside it in the common "JSON hash"
-layout, with each frame's rectangle, size and duration. In Publish Settings you can set the
-**Columns** (or **Auto**), **Padding** and **Scale**. It is transparent unless you turn on the
-stage colour.
+layout, with each frame's rectangle, size and duration. The sheet's file must end in `.png`.
+In Publish Settings you can set the **Columns** (or **Auto**), **Padding** and **Scale**. It is
+transparent unless you turn on the stage colour.
 
 ### Lottie
 
