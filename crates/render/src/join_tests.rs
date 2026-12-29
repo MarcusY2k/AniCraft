@@ -260,7 +260,7 @@ fn a_repeated_raw_piece_over_a_seam_does_not_double_paint() {
 /// Adds the square `x, y, w, h` to `p`, wound the other way round when `reversed`.
 fn push_square(p: &mut Path, x: f32, y: f32, w: f32, h: f32, reversed: bool) {
     let v = Vec2::new;
-    let mut pts = vec![v(x, y), v(x + w, y), v(x + w, y + h), v(x, y + h)];
+    let mut pts = [v(x, y), v(x + w, y), v(x + w, y + h), v(x, y + h)];
     if reversed {
         pts.reverse();
     }
@@ -429,4 +429,53 @@ fn a_piece_is_looked_for_only_where_its_bounds_reach() {
     assert!(near.candidates(at(126, 0, 130, 1)).contains(&10_000));
     assert!(near.candidates(at(138, 0, 139, 1)).contains(&10_000));
     assert!(!near.candidates(at(300, 300, 301, 301)).contains(&10_000));
+}
+
+/// A closed outline through `pts`.
+fn outline(pts: &[(f32, f32)]) -> Path {
+    let mut p = Path::new();
+    p.move_to(Vec2::new(pts[0].0, pts[0].1));
+    for &(x, y) in &pts[1..] {
+        p.line_to(Vec2::new(x, y));
+    }
+    p.close();
+    p
+}
+
+#[test]
+fn a_repeated_raw_piece_partly_over_its_copy_paints_the_overlap_once() {
+    // The half-transparent piece drawn again, moved so the two only partly overlap, in one run:
+    // where they overlap the colour counts once, as one drawing of their union does.
+    let half = Rgba::new(1.0, 0.0, 0.0, 0.5);
+    let items = vec![item(Path::rect(10.0, 10.0, 40.0, 40.0), half, false), item(Path::rect(30.0, 30.0, 40.0, 40.0), half, true)];
+    let union = outline(&[(10.0, 10.0), (50.0, 10.0), (50.0, 30.0), (70.0, 30.0), (70.0, 70.0), (30.0, 70.0), (30.0, 50.0), (10.0, 50.0)]);
+    let joined = draw(items, Affine::IDENTITY, Some(Rgba::WHITE));
+    let one = draw(vec![item(union, half, false)], Affine::IDENTITY, Some(Rgba::WHITE));
+    let worst = joined.data.iter().zip(&one.data).flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs())).fold(0.0f32, f32::max);
+    assert!(worst < 0.02, "{worst}");
+}
+
+#[test]
+fn a_repeat_in_another_alpha_is_drawn_over_not_united_with_its_copy() {
+    // A piece drawn again, joined to it, at full opacity: the two are different paints, so the
+    // second is drawn over the first and the middle shows the full colour, not the half.
+    let sq = Path::rect(20.0, 20.0, 50.0, 50.0);
+    let items = vec![item(sq.clone(), Rgba::new(1.0, 0.0, 0.0, 0.5), false), item(sq, RED, true)];
+    let pm = draw(items, Affine::IDENTITY, Some(Rgba::WHITE));
+    let p = pm.pixel(45, 45).unwrap();
+    assert!((p[0] - 1.0).abs() < 0.01 && p[1] < 0.01 && p[2] < 0.01, "{p:?}");
+}
+
+#[test]
+fn two_pieces_with_one_bounding_box_are_both_drawn() {
+    // Two triangles of one colour that make up one square (cut on its diagonal) have the same
+    // bounds and paint but are different pieces: neither may be dropped as a repeat of the other.
+    let upper = outline(&[(20.0, 20.0), (70.0, 20.0), (70.0, 70.0)]);
+    let lower = outline(&[(20.0, 20.0), (70.0, 70.0), (20.0, 70.0)]);
+    let items = vec![item(upper, RED, false), item(lower, RED, true)];
+    // Against the square itself: drawn apart, the two leave an anti-aliased seam along the cut.
+    let joined = draw(items, Affine::IDENTITY, Some(Rgba::WHITE));
+    let square = draw(vec![item(Path::rect(20.0, 20.0, 50.0, 50.0), RED, false)], Affine::IDENTITY, Some(Rgba::WHITE));
+    let worst = joined.data.iter().zip(&square.data).flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs())).fold(0.0f32, f32::max);
+    assert!(worst < 1e-3, "{worst}");
 }
