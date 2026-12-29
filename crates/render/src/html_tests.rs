@@ -2016,3 +2016,46 @@ fn a_lone_raw_piece_in_the_page_has_no_fade_group_as_in_the_evaluator() {
     let st = start(&doc, &mut NoScripts).state;
     same_display_list(&mut js, &m, &doc, &st, "a lone raw piece");
 }
+
+#[test]
+fn faded_pieces_either_side_of_a_nested_group_draw_as_without_it() {
+    // A pair of raw pieces at half alpha before a group, and another pair after it, the group
+    // holding a faded piece far off: each pair fades as one group of its own, so their pixels
+    // are the same as with no group between them (a run carried across the group would make
+    // the overlap of the pair after it fade in the group's, not its own).
+    let raw = |id: u64, x: f32, y: f32| {
+        let mut shape = Shape::filled(Path::rect(x, y, 40.0, 40.0), Paint::Solid(Rgba::hex(0xff0000)));
+        shape.merge = true;
+        Arc::new(Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color: ColorEffect::Alpha(0.5), kind: ElementKind::Shape(shape) })
+    };
+    let group = Arc::new(Element {
+        id: ElementId(9),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::None,
+        kind: ElementKind::group(LayerId(9), vec![raw(10, 200.0, 200.0)]),
+    });
+    let before = vec![raw(1, 10.0, 10.0), raw(2, 30.0, 30.0)];
+    let after = vec![raw(3, 10.0, 100.0), raw(4, 30.0, 120.0)];
+    let picture = |elements: Vec<Arc<Element>>| {
+        let mut doc = Document::default();
+        Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap().elements = elements;
+        let dl = anicraft_doc::evaluate(&doc, 0);
+        crate::render(&dl, &crate::View { transform: Affine::IDENTITY, width: 300, height: 300, background: Some(Rgba::WHITE) }).unwrap().0
+    };
+    let mut with_group = before.clone();
+    with_group.push(group);
+    with_group.extend(after.clone());
+    let with_group = picture(with_group);
+    let without = picture(before.into_iter().chain(after).collect());
+    for (y0, y1) in [(10, 70), (100, 160)] {
+        for y in y0..y1 {
+            for x in 10..70 {
+                let (a, b) = (with_group.pixel(x, y).unwrap(), without.pixel(x, y).unwrap());
+                for c in 0..4 {
+                    assert!((a[c] - b[c]).abs() < 0.01, "({x}, {y}) channel {c}: {a:?} vs {b:?}");
+                }
+            }
+        }
+    }
+}
