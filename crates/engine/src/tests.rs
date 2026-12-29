@@ -1436,14 +1436,16 @@ fn save_refuses_a_changed_file_named_another_way() {
     run(&mut s, "file.open", json!({"path": walk.display().to_string()}));
     std::fs::write(&walk, "a newer version from elsewhere").unwrap();
 
-    let mut spellings = vec![dir.join(".").join("walk.anicraft"), dir.join("sub").join("..").join("walk.anicraft")];
     let alias = std::env::temp_dir().join(format!("anicraft-save-spelling-alias-{}", std::process::id()));
     #[cfg(unix)]
     {
         let _ = std::fs::remove_file(&alias);
         std::os::unix::fs::symlink(&dir, &alias).unwrap();
-        spellings.push(alias.join("walk.anicraft"));
     }
+    let spellings: Vec<std::path::PathBuf> = [dir.join(".").join("walk.anicraft"), dir.join("sub").join("..").join("walk.anicraft")]
+        .into_iter()
+        .chain(cfg!(unix).then(|| alias.join("walk.anicraft")))
+        .collect();
     for spelling in &spellings {
         let p = json!({"path": spelling.display().to_string(), "confirm": true});
         assert!(s.execute("file.save", &p).is_err(), "Save through {} refuses", spelling.display());

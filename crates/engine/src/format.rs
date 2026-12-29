@@ -577,9 +577,13 @@ mod tests {
         }
         #[cfg(not(unix))]
         {
-            let mut perms = std::fs::metadata(&path).unwrap().permissions();
-            perms.set_readonly(false);
-            std::fs::set_permissions(&path, perms).unwrap();
+            // Not Unix, so clearing the read-only flag cannot make it world-writable.
+            #[allow(clippy::permissions_set_readonly_false)]
+            {
+                let mut perms = std::fs::metadata(&path).unwrap().permissions();
+                perms.set_readonly(false);
+                std::fs::set_permissions(&path, perms).unwrap();
+            }
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
