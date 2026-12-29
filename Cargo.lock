@@ -358,6 +358,7 @@ dependencies = [
  "wasm-bindgen-test",
  "wat",
  "web-time",
+ "winapi-util",
 ]
 
 [[package]]
