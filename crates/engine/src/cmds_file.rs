@@ -1080,45 +1080,47 @@ fn pipe_to_ffmpeg(
         }
         text
     });
-    let mut written = 0u32;
-    let mut failure: Option<EngineError> = None;
-    if let Some(mut stdin) = child.stdin.take() {
-        'batches: for batch in batches {
-            let images = match batch {
-                Ok(v) => v,
-                Err(e) => {
+    let stdin = child.stdin.take();
+    // The child is shared with a watcher that kills it once the job is cancelled. Without it a
+    // cancel could not reach an encoder that has stopped reading (the frame write blocks on a
+    // full pipe, and the batch loop never gets back to its check) or one that keeps running
+    // after its input ends.
+    let child = std::sync::Mutex::new(child);
+    let finished = std::sync::atomic::AtomicBool::new(false);
+    let (written, mut failure, status) = std::thread::scope(|scope| {
+        scope.spawn(|| kill_when_cancelled(job, &child, &finished));
+        let mut written = 0u32;
+        let mut failure: Option<EngineError> = None;
+        if let Some(mut stdin) = stdin {
+            'batches: for batch in batches {
+                let images = match batch {
+                    Ok(v) => v,
+                    Err(e) => {
+                        failure = Some(e);
+                        break;
+                    }
+                };
+                let count = images.len() as u64;
+                for img in images {
+                    if stdin.write_all(&img).is_err() {
+                        break 'batches; // ffmpeg stopped reading (or was killed): its message says why
+                    }
+                    written += 1;
+                }
+                if let Err(e) = crate::publish::tick(job, count) {
                     failure = Some(e);
                     break;
                 }
-            };
-            let count = images.len() as u64;
-            for img in images {
-                if stdin.write_all(&img).is_err() {
-                    break 'batches; // ffmpeg stopped reading: its message says why
-                }
-                written += 1;
-            }
-            if let Err(e) = crate::publish::tick(job, count) {
-                failure = Some(e);
-                break;
             }
         }
-    }
-    if matches!(failure, Some(EngineError::Cancelled)) {
-        // Cancelled while publishing: ffmpeg stops, and its unfinished temp file goes.
-        let _ = child.kill();
-    }
-    // Through the guard, so the interruption sweep can never signal this encoder's
-    // process number after it has been reaped (#1097).
-    let status = match encoder_registered.wait(&mut child) {
-        Ok(st) => st,
-        Err(e) => {
-            if child.kill().is_ok() {
-                let _ = encoder_registered.wait(&mut child);
-            }
-            return Err(e.into());
-        }
-    };
+        // Input closed: the encoder finishes and exits on its own, or the watcher kills it.
+        // Through the guard, so the interruption sweep can never signal this encoder's process
+        // number after it has been reaped (#1097).
+        let status = wait_for_encoder(&encoder_registered, &child);
+        finished.store(true, std::sync::atomic::Ordering::Relaxed);
+        (written, failure, status)
+    });
+    let status = status?;
     let log = messages.join().unwrap_or_default();
     // A cancel that came after the last frame was sent still wins over ffmpeg's own result.
     if failure.is_none() && job.is_some_and(|j| j.cancelled()) {
@@ -1132,6 +1134,41 @@ fn pipe_to_ffmpeg(
         return Err(EngineError::Format(format!("ffmpeg could not make the video ({status}): {}", if tail.is_empty() { "no message".to_string() } else { tail.join(" | ") })));
     }
     Ok(written)
+}
+
+/// Kills the encoder once the job is cancelled, until `finished` is set. Checked every few
+/// milliseconds: no busy spin, and a cancel reaches the encoder whatever the writer is doing.
+fn kill_when_cancelled(job: Option<&crate::publish::Control>, child: &std::sync::Mutex<std::process::Child>, finished: &std::sync::atomic::AtomicBool) {
+    let Some(job) = job else { return };
+    while !finished.load(std::sync::atomic::Ordering::Relaxed) {
+        if job.cancelled() {
+            // After the encoder was reaped this is refused by std, so no other process is signalled.
+            let _ = locked(child).kill();
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+}
+
+/// Waits for the encoder to exit. The child is locked for each look only, so the watcher can
+/// still kill it meanwhile. A failed wait kills the encoder and reaps it.
+fn wait_for_encoder(registered: &crate::temp_files::RegisteredChild, child: &std::sync::Mutex<std::process::Child>) -> std::io::Result<std::process::ExitStatus> {
+    loop {
+        match registered.poll(&mut locked(child)) {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
+            Err(e) => {
+                let mut c = locked(child);
+                let _ = c.kill();
+                let _ = registered.wait(&mut c);
+                return Err(e);
+            }
+        }
+    }
+}
+
+fn locked(child: &std::sync::Mutex<std::process::Child>) -> std::sync::MutexGuard<'_, std::process::Child> {
+    child.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {

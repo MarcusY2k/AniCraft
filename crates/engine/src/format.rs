@@ -336,8 +336,26 @@ pub(crate) fn read_json(path: &std::path::Path) -> Result<String, EngineError> {
     Ok(crate::vfs::read_to_string(path)?)
 }
 
+/// Refuses a serialized document longer than `limit` bytes. [`read_json`] refuses such a file on
+/// load, so writing one would save a file AniCraft can't open again. The writer does not enforce
+/// the limit itself, so every native write path calls this before it touches the disk.
+pub(crate) fn check_serialized_len(len: u64, limit: u64) -> Result<(), EngineError> {
+    if len <= limit {
+        return Ok(());
+    }
+    Err(EngineError::Format(format!(
+        "the document is {len} bytes, over the {limit}-byte limit for an .anicraft file, so it was not saved and the file on disk is unchanged. \
+         Remove the largest embedded media (images, sounds or video) and save again; Save As to another name keeps the same size, so it won't help"
+    )))
+}
+
 pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
+    save_within(doc, path, MAX_FILE_BYTES)
+}
+
+fn save_within(doc: &Document, path: &std::path::Path, limit: u64) -> Result<(), EngineError> {
     let json = to_json(doc)?;
+    check_serialized_len(json.len() as u64, limit)?;
     // Saving through a symlink writes the file it points at and keeps the link: renaming over
     // the link itself would replace it with a regular file and leave its target unchanged.
     let path = &save_target(path)?;
@@ -382,6 +400,24 @@ mod tests {
     use super::*;
     use anicraft_doc::{Easing, Symbol, SymbolId, evaluate_layer_elements, sample};
     use serde_json::json;
+
+    #[test]
+    fn a_document_at_the_size_limit_saves_and_one_byte_more_is_refused() {
+        assert!(check_serialized_len(100, 100).is_ok());
+        let err = check_serialized_len(101, 100).unwrap_err().to_string();
+        assert!(err.contains("101") && err.contains("100"), "{err}");
+        assert!(err.contains("Save As"), "{err}");
+    }
+
+    #[test]
+    fn an_oversized_save_leaves_the_previous_file_and_writes_nothing() {
+        crate::vfs::use_memory();
+        let path = std::path::Path::new("/recovery-test/kept.anicraft");
+        crate::vfs::write(path, b"previous").unwrap();
+        // A limit no real document fits under, so the check refuses without a large allocation.
+        assert!(save_within(&Document::default(), path, 8).is_err());
+        assert_eq!(crate::vfs::read(path).unwrap(), b"previous");
+    }
 
     #[test]
     fn non_finite_element_transform_still_reopens() {

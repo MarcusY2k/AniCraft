@@ -250,6 +250,9 @@ pub fn write(dir: &Path, id: &str, doc: &Document, meta: &RecoveryMeta) -> Resul
         let digest = description_digest(body, description);
         json.replace_range(..1, &format!("{DESCRIPTION_DIGEST_PREFIX}{digest}\","));
     }
+    // Checked before any write, so an oversized autosave leaves the previous copy intact. The
+    // load side refuses such a file, so the copy it would replace is the one still recoverable.
+    format::check_serialized_len(json.len() as u64, format::MAX_FILE_BYTES)?;
     let serialize_ms = t.elapsed().as_secs_f64() * 1000.0;
     let t = Instant::now();
     std::fs::create_dir_all(dir)?;

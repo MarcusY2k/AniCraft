@@ -3228,6 +3228,53 @@ fn video_export_failed_or_cancelled_leaves_existing_file_intact() {
     assert!(leftovers().is_empty(), "leftover temp files after success: {:?}", leftovers());
 }
 
+/// A cancel reaches an encoder that has stopped reading its input (the frame write is blocked
+/// on a full pipe) and one that keeps running after its input has ended. Each export must return
+/// `Cancelled` within a bounded time: the test runs it on a thread and gives up on a timeout
+/// rather than hang. The stand-ins use `exec`, so the process killed is the one that stalls.
+#[cfg(unix)]
+#[test]
+fn a_cancel_stops_an_encoder_that_stalls_or_never_exits() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::time::{Duration, Instant};
+    let dir = std::env::temp_dir().join(format!("anicraft-cancel-encoder-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let stalls = dir.join("stalls.sh");
+    let stuck = dir.join("stuck.sh");
+    // A marker says the stand-in is where the cancel should land: started, or input closed.
+    let started = dir.join("started");
+    let input_closed = dir.join("input-closed");
+    std::fs::write(&stalls, format!("#!/bin/sh\n: > '{}'\nexec sleep 60\n", started.display())).unwrap();
+    std::fs::write(&stuck, format!("#!/bin/sh\ncat > /dev/null\n: > '{}'\nexec sleep 60\n", input_closed.display())).unwrap();
+    for program in [&stalls, &stuck] {
+        std::fs::set_permissions(program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let cases = [(stalls.clone(), started.clone()), (stuck.clone(), input_closed.clone())];
+    for (i, (program, marker)) in cases.into_iter().enumerate() {
+        let out = dir.join(format!("out{i}.webm"));
+        let control = std::sync::Arc::new(crate::publish::Control::default());
+        let worker_control = control.clone();
+        let params = json!({"path": out.display().to_string(), "ffmpeg": program.display().to_string(), "from": 0, "to": 2, "scale": 0.5, "confirm": true});
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut s = Session::new(sample::demo());
+            s.job = Some(worker_control);
+            let _ = tx.send(s.execute("file.export_video", &params));
+        });
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !marker.exists() {
+            assert!(Instant::now() < deadline, "the stand-in {} never reached its marker", program.display());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        control.cancel();
+        let result = rx.recv_timeout(Duration::from_secs(60)).unwrap_or_else(|_| panic!("the export did not return after a cancel: {}", program.display()));
+        assert!(matches!(result, Err(EngineError::Cancelled)), "{} gave {result:?}", program.display());
+        assert!(!out.exists(), "a cancelled export writes no file");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// An 8×8 solid red JPEG (made with ffmpeg for this test).
 const TINY_JPEG_HEX: &str = "ffd8ffe000104a46494600010200000100010000fffe000f4c61766336332e322e31303000ffdb0043000804040404040505050505050606060606060606060606060607070708080807070706060707080808080909090808080809090a0a0a0c0c0b0b0e0e0e111114ffc4004c0001010000000000000000000000000000000601010100000000000000000000000000000607100100000000000000000000000000000000110100000000000000000000000000000000ffc00011080008000803012200021100031100ffda000c03010002110311003f008b004d7f7fffd9";
 

@@ -4688,7 +4688,7 @@ impl App {
     /// Starts the sound from the playhead, or stops it; the playhead follows the sound's clock
     /// while it plays.
     fn start_sound(&mut self) {
-        self.audio_clock = self.playing && self.shot.is_none() && self.sound.play(&self.s.doc, self.s.state, self.movie_frame());
+        self.audio_clock = self.playing && self.shot.is_none() && self.sound.play(&self.s.doc, self.s.state, self.s.scene, self.movie_frame());
         if !self.playing {
             self.sound.stop();
         }
@@ -4721,7 +4721,7 @@ impl App {
     fn scrub_sound(&mut self) {
         let here = (self.s.scene, self.s.frame);
         if !self.playing && self.shot.is_none() && self.prefs.audio_scrubbing && self.heard.is_some_and(|h| h != here) {
-            self.sound.scrub(&self.s.doc, self.s.state, self.movie_frame());
+            self.sound.scrub(&self.s.doc, self.s.state, self.s.scene, self.movie_frame());
         }
         self.heard = Some(here);
     }
@@ -4738,7 +4738,7 @@ impl App {
         if self.audio_clock {
             // Picture follows sound: the frame is wherever the sound has got to (edits made
             // while playing are heard at once).
-            self.sound.sync(&self.s.doc, self.s.state);
+            self.sound.sync(&self.s.doc, self.s.state, self.s.scene);
             if let Some(mf) = self.sound.frame(self.s.doc.stage.fps) {
                 let local = mf.saturating_sub(self.s.doc.scene_start(self.s.scene));
                 if local >= n {
@@ -4747,7 +4747,7 @@ impl App {
                     if self.looping {
                         self.s.set_frame(0);
                         let mf = self.movie_frame();
-                        self.sound.wrap(&self.s.doc, self.s.state, mf);
+                        self.sound.wrap(&self.s.doc, self.s.state, self.s.scene, mf);
                     } else {
                         self.s.set_frame(n.saturating_sub(1));
                         self.playing = false;

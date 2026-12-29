@@ -2,6 +2,23 @@
 
 ## Unreleased
 
+* **A failed autosave of a document in another tab is reported and retried.** Autosave now
+  checks the documents in the background tabs as well as the shown one. When a copy of a
+  background document fails, the status bar names that document and AniCraft keeps trying
+  while its tab stays where it is; before, the failure went unnoticed and the copy was not
+  written again until the document was shown.
+* **A save or autosave that would be too large to open again is refused with the reason.** An
+  .anicraft file over the 1 GB limit that AniCraft reads is now refused on save and autosave, with
+  its size, the limit, and what to remove, and the file on disk is left as it was. Before, the
+  file was written and then could not be opened.
+* **Stage playback no longer plays the next scene's sounds past the end of the scene.** When the
+  playhead reaches the end of a scene (or is about to loop), only that scene's sounds are playing,
+  so a window that is covered or not redrawn can no longer let the next scene's sound through.
+  Event sounds still ringing at the end play out as before. Test Movie and exports are unchanged.
+* **Cancelling a video export stops an encoder that has stalled.** A cancel now ends an ffmpeg
+  that has stopped reading its input, or that keeps running after its input has ended, within
+  moments, and the existing file is kept. Before, the export could wait for the encoder
+  indefinitely.
 * **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
   assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
   H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports
