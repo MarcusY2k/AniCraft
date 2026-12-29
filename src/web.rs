@@ -509,7 +509,8 @@ pub fn scan(own: Option<&str>) -> Option<Vec<Entry>> {
         .filter_map(|id| {
             let meta = serde_json::from_str::<RecoveryMeta>(&storage_get(&meta_key(id))?).ok()?;
             let bytes = storage_get(&doc_key(id))?.len() as u64;
-            Some(Entry { session: id.to_string(), document: PathBuf::new(), meta, bytes })
+            let original_newer = meta.original_is_newer();
+            Some(Entry { session: id.to_string(), document: PathBuf::new(), meta, bytes, original_newer })
         })
         .collect();
     found.sort_by_key(|e| std::cmp::Reverse(e.meta.saved_at));
