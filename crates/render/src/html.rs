@@ -711,7 +711,7 @@ impl<'a> Bake<'a> {
     /// `next` is the fade (its bits) of the element after this one, when that is a merged raw
     /// piece: a merged piece is in a run only with the piece after it or the one before it
     /// (as the evaluator decides, see `next_fade` there).
-    fn element(&mut self, el: &Element, layer: &Layer, f: u32, start: u32, out: &mut Vec<Value>, (alpha_offset, depth): (bool, usize), next: Option<u32>) {
+    fn element(&mut self, el: &Element, layer: &Layer, (f, start): (u32, u32), out: &mut Vec<Value>, (alpha_offset, depth, next): (bool, usize, Option<u32>)) {
         if !el.transform.is_finite() {
             return;
         }
@@ -806,7 +806,7 @@ impl<'a> Bake<'a> {
                         placed.transform = el.transform.mul(&m.transform);
                         placed.color = el.color.nested(&m.color);
                         let next = members.get(i + 1).and_then(|n| merged_fade_bits(n));
-                        self.element(&placed, layer, f, start, out, (offset, depth + 1), next);
+                        self.element(&placed, layer, (f, start), out, (offset, depth + 1, next));
                     }
                 }
                 // Leaving the group ends the run too: the members' last run is the group's,
@@ -992,7 +992,7 @@ impl<'a> Bake<'a> {
                     any = !els.is_empty();
                     for (i, el) in els.iter().enumerate() {
                         let next = els.get(i + 1).and_then(|n| merged_fade_bits(n));
-                        self.element(el, layer, f, start, &mut items, (el.color.transform().add[3] != 0.0, 0), next);
+                        self.element(el, layer, (f, start), &mut items, (el.color.transform().add[3] != 0.0, 0, next));
                     }
                 }
                 // (A layer drawn as a group stays when it has elements, drawing or not: it is
