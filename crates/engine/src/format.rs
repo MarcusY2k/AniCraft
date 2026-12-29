@@ -349,11 +349,6 @@ pub(crate) fn check_serialized_len(len: u64, limit: u64) -> Result<(), EngineErr
     )))
 }
 
-pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
-    save_within(doc, path, MAX_FILE_BYTES)
-}
-
-fn save_within(doc: &Document, path: &std::path::Path, limit: u64) -> Result<(), EngineError> {
 /// What a file's bytes were, as a SHA-256. A document remembers the fingerprint of the file it
 /// was opened or last saved as, so a later save can tell the file was replaced by someone else.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -370,7 +365,7 @@ impl Fingerprint {
 /// The fingerprint of the file a save to `path` would replace (a link's target, as [`save`]
 /// writes it), or `None` when there is no file there.
 pub fn fingerprint_at(path: &std::path::Path) -> Result<Option<Fingerprint>, EngineError> {
-    Ok(crate::vfs::sha256_hex(&save_target(path)?)?.map(Fingerprint))
+    Ok(crate::vfs::sha256_hex(&crate::vfs::resolve_links(path)?)?.map(Fingerprint))
 }
 
 /// What the file at a document's path was when the document last read or wrote it.
@@ -424,12 +419,15 @@ pub fn save(doc: &Document, path: &std::path::Path) -> Result<Fingerprint, Engin
 /// state `expected` (`None`: no check). The check runs again just before the rename, after the
 /// new file is written, so a change made during the write is caught too.
 pub fn save_expecting(doc: &Document, path: &std::path::Path, expected: Option<&DiskState>) -> Result<Fingerprint, EngineError> {
+    save_expecting_within(doc, path, expected, MAX_FILE_BYTES)
+}
+
+fn save_expecting_within(doc: &Document, path: &std::path::Path, expected: Option<&DiskState>, limit: u64) -> Result<Fingerprint, EngineError> {
     let json = to_json(doc)?;
     check_serialized_len(json.len() as u64, limit)?;
     // Saving through a symlink writes the file it points at and keeps the link: renaming over
     // the link itself would replace it with a regular file and leave its target unchanged.
     let path = &crate::vfs::resolve_links(path)?;
-    let path = &save_target(path)?;
     // The rename below would replace a read-only file too (the folder's permissions decide that),
     // so the refusal is made here, before anything is written, and again at publish.
     read_only_refusal(path)?;
@@ -476,7 +474,7 @@ fn publish(tmp: &std::path::Path, path: &std::path::Path, expected: Option<&Disk
 
 
 /// Whether saves to `a` and `b` would replace the same file: each is compared by the file it
-/// resolves to (see [`save_target`]), with `.` and `..` parts and linked folders followed. Only
+/// resolves to (see [`crate::vfs::resolve_links`]), with `.` and `..` parts and linked folders followed. Only
 /// paths are resolved; no file's contents are read. A file that is gone is compared by its
 /// folder's resolved path, so a save that would recreate it still matches its other spellings.
 pub fn same_save_target(a: &std::path::Path, b: &std::path::Path) -> bool {
@@ -486,7 +484,7 @@ pub fn same_save_target(a: &std::path::Path, b: &std::path::Path) -> bool {
 /// The path a save to `path` replaces, resolved as far as the file system allows; `None` when
 /// it can't be resolved or the access policy refuses to probe it.
 fn save_identity(path: &std::path::Path) -> Option<std::path::PathBuf> {
-    let target = save_target(path).ok()?;
+    let target = crate::vfs::resolve_links(path).ok()?;
     if crate::vfs::in_memory() {
         return Some(lexical(&target));
     }
@@ -529,7 +527,7 @@ mod tests {
         let path = std::path::Path::new("/recovery-test/kept.anicraft");
         crate::vfs::write(path, b"previous").unwrap();
         // A limit no real document fits under, so the check refuses without a large allocation.
-        assert!(save_within(&Document::default(), path, 8).is_err());
+        assert!(save_expecting_within(&Document::default(), path, None, 8).is_err());
         assert_eq!(crate::vfs::read(path).unwrap(), b"previous");
     }
 

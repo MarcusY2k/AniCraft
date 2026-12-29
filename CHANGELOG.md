@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+* **Absent Tools colours are marked with a red slash** (#1045). When the fill or stroke is
+  No colour, its Tools swatch now shows a red slash, so an absent colour no longer looks like
+  white or transparent.
 * **Choosing No colour closes the colour picker, and the stage is the tools' again at once**
   (#1047). The Stroke picker stayed open after No colour turned the stroke off; it now closes
   like an ordinary swatch. Closing a picker by a swatch, No colour, or a colour taken from the

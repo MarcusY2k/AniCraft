@@ -1259,7 +1259,8 @@ fn kill_when_cancelled(job: Option<&crate::publish::Control>, child: &std::sync:
 /// still kill it meanwhile. A failed wait kills the encoder and reaps it.
 fn wait_for_encoder(registered: &crate::temp_files::RegisteredChild, child: &std::sync::Mutex<std::process::Child>) -> std::io::Result<std::process::ExitStatus> {
     loop {
-        match registered.poll(&mut locked(child)) {
+        let polled = registered.poll(&mut locked(child));
+        match polled {
             Ok(Some(status)) => return Ok(status),
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(10)),
             Err(e) => {
@@ -1301,7 +1302,6 @@ fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         let pngs = batch.par_iter().map(|&f| render_png_noting(doc, f, scale, background, &cut)).collect::<Result<Vec<_>>>()?;
         for (f, png) in batch.iter().zip(pngs) {
             crate::vfs::write_staged(&dir.join(format!("frame_{:05}.png", f + 1)), &png)?;
-            crate::vfs::write(&frame_file(&dir, *f, "png"), png)?;
             files += 1;
         }
         crate::publish::tick(job, batch.len() as u64)?;
@@ -1333,7 +1333,6 @@ fn export_svg_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         for (f, svg) in batch.iter().zip(svgs) {
             bytes = bytes.saturating_add(svg.len() as u64);
             crate::vfs::write_staged(&dir.join(format!("frame_{:05}.svg", f + 1)), svg.as_bytes())?;
-            crate::vfs::write(&frame_file(&dir, *f, "svg"), svg.as_bytes())?;
             files += 1;
         }
         crate::publish::tick(job, batch.len() as u64)?;
