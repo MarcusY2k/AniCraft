@@ -106,7 +106,7 @@ fn offset_flip_alignment_and_edits_keep_text_on_its_path() {
     let (_, t) = text_of(&s, text);
     assert!(t.on_path.is_none());
     let after = left(&s);
-    assert!((after.min.x - before.min.x).abs() < 6.0 && (after.min.y - before.min.y).abs() < 12.0, "{before:?} → {after:?}");
+    assert!((after.min.x - before.min.x).abs() < 1e-3 && (after.min.y - before.min.y).abs() < 1e-3, "{before:?} → {after:?}");
     assert!(s.execute("text.path", &json!({"offset": 5})).is_err(), "no text on a path selected");
     let _ = line;
 }

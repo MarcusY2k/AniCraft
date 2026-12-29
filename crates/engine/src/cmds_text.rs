@@ -572,7 +572,10 @@ fn set_path(s: &mut Session, p: &Value) -> Result<Value> {
             // Back to a line of text, its box where the text started along the path.
             let start = t.outline.bounds();
             let (block, _, _) = lay_out_block(&TextBlock { on_path: None, width: None, ..(**t).clone() })?;
-            let at = if start.min.x.is_finite() { start.min } else { Vec2::ZERO };
+            // The straight line's ink starts inside its line box. Keep the outline in
+            // place without adding the font's side bearing and ascender gap again.
+            let end = block.outline.bounds();
+            let at = if start.min.is_finite() && end.min.is_finite() { start.min - end.min } else { Vec2::ZERO };
             e.transform = e.transform.mul(&Affine::translate(at.x, at.y));
             e.kind = ElementKind::Text(Arc::new(block));
         } else {
