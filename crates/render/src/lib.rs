@@ -786,8 +786,8 @@ fn drop_lone_runs(ops: &mut [Prepared]) {
 /// two agree.
 fn unite_stroke_pieces(ops: Vec<Prepared>) -> Vec<Prepared> {
     // Each united op's pieces, kept apart until the end: each piece is its own region, with the
-    // winding it was drawn with (see `union_sets`).
-    let mut out: Vec<(Prepared, Vec<Vec<Vec<Vec2>>>)> = Vec::with_capacity(ops.len());
+    // winding it was drawn with (see `union_sets`) and its own bounds.
+    let mut out: Vec<(Prepared, Vec<Piece>)> = Vec::with_capacity(ops.len());
     // Where the pieces lie, so an op is compared only with the pieces its bounds touch.
     let mut near = BoundsIndex::default();
     for op in ops {
@@ -797,22 +797,22 @@ fn unite_stroke_pieces(ops: Vec<Prepared>) -> Vec<Prepared> {
         // another paint that overlaps `op` ends the walk, as it would block the join.
         let mut target = None;
         for k in near.candidates(op.bounds).into_iter().rev() {
-            let (prev, sets) = &out[k];
+            let (prev, pieces) = &out[k];
             if same_paint_overlap(prev, &op) {
                 target = Some(k);
                 break;
             }
-            if regions_overlap(&pieces_of(prev, sets), &op.polys) {
+            if overlaps_pieces(prev, pieces, &op) {
                 break;
             }
         }
         match target {
             Some(t) => {
-                let (last, sets) = &mut out[t];
-                if sets.is_empty() {
-                    sets.push(std::mem::take(&mut last.polys));
+                let (last, pieces) = &mut out[t];
+                if pieces.is_empty() {
+                    pieces.push((last.bounds, std::mem::take(&mut last.polys)));
                 }
-                sets.push(op.polys);
+                pieces.push((op.bounds, op.polys));
                 last.bounds = last.bounds.union(&op.bounds);
                 near.insert(t, last.bounds);
             }
@@ -823,18 +823,28 @@ fn unite_stroke_pieces(ops: Vec<Prepared>) -> Vec<Prepared> {
         }
     }
     out.into_iter()
-        .map(|(mut op, sets)| {
-            if !sets.is_empty() {
-                op.polys = anicraft_geom::polygons::union_sets(sets);
+        .map(|(mut op, pieces)| {
+            if !pieces.is_empty() {
+                op.polys = anicraft_geom::polygons::union_sets(pieces.into_iter().map(|(_, polys)| polys).collect());
             }
             op
         })
         .collect()
 }
 
-/// The outlines of a piece in [`unite_stroke_pieces`]: its own, or those of the pieces united into it.
-fn pieces_of(op: &Prepared, sets: &[Vec<Vec<Vec2>>]) -> Vec<Vec<Vec2>> {
-    if sets.is_empty() { op.polys.clone() } else { sets.iter().flatten().cloned().collect() }
+/// A piece united into a run in [`unite_stroke_pieces`]: its bounds and its outlines.
+type Piece = (IRect, Vec<Vec<Vec2>>);
+
+/// Whether `op` shares area with the outlines of `prev` in [`unite_stroke_pieces`]: its own, or
+/// those of the pieces united into it. Only the pieces whose bounds reach `op` are compared: a
+/// piece whose bounds miss `op` shares no area with it, so the answer is the same, without a
+/// union of the whole run for every piece that lands in its bounds.
+fn overlaps_pieces(prev: &Prepared, pieces: &[Piece], op: &Prepared) -> bool {
+    if pieces.is_empty() {
+        return regions_overlap(&prev.polys, &op.polys);
+    }
+    let reach: Vec<Vec<Vec2>> = pieces.iter().filter(|(b, _)| !b.intersect(&op.bounds).is_empty()).flat_map(|(_, polys)| polys.iter().cloned()).collect();
+    !reach.is_empty() && regions_overlap(&reach, &op.polys)
 }
 
 /// The pieces of [`unite_stroke_pieces`] by the cells their bounds cover, so that a query finds
@@ -909,9 +919,17 @@ impl BoundsIndex {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many region pairs [`regions_overlap`] has compared on this thread (for the tests).
+    static OVERLAP_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Whether two regions share area, not just an edge (abutting pieces of a run share one).
 fn regions_overlap(a: &[Vec<Vec2>], b: &[Vec<Vec2>]) -> bool {
     use anicraft_geom::polygons::{area, union};
+    #[cfg(test)]
+    OVERLAP_CHECKS.with(|c| c.set(c.get() + 1));
     let both = a.iter().chain(b).cloned().collect();
     let (wa, wb) = (area(&union(a.to_vec())).abs(), area(&union(b.to_vec())).abs());
     wa + wb - area(&union(both)).abs() > 1e-2

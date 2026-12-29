@@ -479,3 +479,24 @@ fn two_pieces_with_one_bounding_box_are_both_drawn() {
     let worst = joined.data.iter().zip(&square.data).flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs())).fold(0.0f32, f32::max);
     assert!(worst < 1e-3, "{worst}");
 }
+
+#[test]
+fn pieces_in_the_hole_of_a_united_run_are_not_checked_against_all_of_it() {
+    // A ring of four bars of one colour, overlapping at its corners, is one united piece whose
+    // bounds cover its hole. Small squares of another colour in the hole touch none of the bars,
+    // so checking them against the ring costs nothing more than leaving them out: the count does
+    // not grow with them.
+    let checks = |squares: usize| {
+        let mut items = vec![item(Path::rect(10.0, 10.0, 80.0, 20.0), RED, false), item(Path::rect(10.0, 70.0, 80.0, 20.0), RED, true), item(Path::rect(10.0, 10.0, 20.0, 80.0), RED, true), item(Path::rect(70.0, 10.0, 20.0, 80.0), RED, true)];
+        for i in 0..squares {
+            let (x, y) = (32.0 + (i % 8) as f32 * 4.0, 32.0 + (i / 8) as f32 * 4.0);
+            items.push(item(Path::rect(x, y, 2.0, 2.0), BLUE, true));
+        }
+        OVERLAP_CHECKS.with(|c| c.set(0));
+        let _ = draw(items, Affine::IDENTITY, Some(Rgba::WHITE));
+        OVERLAP_CHECKS.with(|c| c.get())
+    };
+    let ring = checks(0);
+    let with_squares = checks(64);
+    assert!(with_squares <= ring, "the squares in the hole cost {} checks", with_squares - ring);
+}
