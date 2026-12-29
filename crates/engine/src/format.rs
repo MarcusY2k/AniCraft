@@ -411,14 +411,8 @@ pub fn save_expecting(doc: &Document, path: &std::path::Path, expected: Option<&
     // the link itself would replace it with a regular file and leave its target unchanged.
     let path = &save_target(path)?;
     // The rename below would replace a read-only file too (the folder's permissions decide that),
-    // so the refusal is made here.
-    let existing = crate::vfs::permissions(path)?;
-    if existing.as_ref().is_some_and(std::fs::Permissions::readonly) {
-        return Err(EngineError::State(format!(
-            "{} is read-only, so it was not replaced. Save As keeps this document under another name.",
-            path.display()
-        )));
-    }
+    // so the refusal is made here, before anything is written, and again at publish.
+    read_only_refusal(path)?;
     let fingerprint = Fingerprint::of(json.as_bytes());
     // Write next to the target, then rename: a crash mid-write never corrupts the old file.
     // The temp name is short, unguessable and created exclusively, so a planted file or symlink
@@ -427,17 +421,30 @@ pub fn save_expecting(doc: &Document, path: &std::path::Path, expected: Option<&
     let tmp_name = format!(".anicraft-save-{}.tmp", crate::vfs::random_suffix());
     let tmp = path.parent().map_or_else(|| std::path::PathBuf::from(&tmp_name), |dir| dir.join(&tmp_name));
     crate::vfs::write_new(&tmp, json)?;
-    if let Err(e) = publish(&tmp, path, existing, expected) {
+    if let Err(e) = publish(&tmp, path, expected) {
         let _ = crate::vfs::remove_file(&tmp);
         return Err(e);
     }
     Ok(fingerprint)
 }
 
-/// Puts the written `tmp` in place of `path`: keeps the replaced file's permissions, checks that
-/// `path` is still `expected`, then renames. Any error leaves `path` as it was.
-fn publish(tmp: &std::path::Path, path: &std::path::Path, existing: Option<std::fs::Permissions>, expected: Option<&DiskState>) -> Result<(), EngineError> {
-    if let Some(perms) = existing {
+/// The permissions of the file at `path` (if there is one), refusing when it is read-only.
+fn read_only_refusal(path: &std::path::Path) -> Result<Option<std::fs::Permissions>, EngineError> {
+    let existing = crate::vfs::permissions(path)?;
+    if existing.as_ref().is_some_and(std::fs::Permissions::readonly) {
+        return Err(EngineError::State(format!(
+            "{} is read-only, so it was not replaced. Save As keeps this document under another name.",
+            path.display()
+        )));
+    }
+    Ok(existing)
+}
+
+/// Puts the written `tmp` in place of `path`: keeps the replaced file's permissions as they are
+/// now, refuses if it has become read-only, checks that `path` is still `expected`, then renames.
+/// Any error leaves `path` as it was.
+fn publish(tmp: &std::path::Path, path: &std::path::Path, expected: Option<&DiskState>) -> Result<(), EngineError> {
+    if let Some(perms) = read_only_refusal(path)? {
         crate::vfs::set_permissions(tmp, perms)?;
     }
     if let Some(known) = expected {
@@ -467,6 +474,40 @@ fn save_target(path: &std::path::Path) -> Result<std::path::PathBuf, EngineError
         return Ok(target);
     }
     Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{} is a loop of symbolic links", path.display())).into())
+}
+
+/// Whether saves to `a` and `b` would replace the same file: each is compared by the file it
+/// resolves to (see [`save_target`]), with `.` and `..` parts and linked folders followed. Only
+/// paths are resolved; no file's contents are read. A file that is gone is compared by its
+/// folder's resolved path, so a save that would recreate it still matches its other spellings.
+pub fn same_save_target(a: &std::path::Path, b: &std::path::Path) -> bool {
+    matches!((save_identity(a), save_identity(b)), (Some(x), Some(y)) if x == y)
+}
+
+/// The path a save to `path` replaces, resolved as far as the file system allows; `None` when
+/// it can't be resolved or the access policy refuses to probe it.
+fn save_identity(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let target = save_target(path).ok()?;
+    if crate::vfs::in_memory() {
+        return Some(lexical(&target));
+    }
+    crate::access::check(&target, crate::access::Access::Probe).ok()?;
+    crate::access::resolve(&target).ok()
+}
+
+/// `path` with its `.` and `..` parts folded away, without touching the file system.
+fn lexical(path: &std::path::Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

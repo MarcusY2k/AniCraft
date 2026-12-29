@@ -1423,6 +1423,36 @@ fn save_refuses_a_file_that_changed_on_disk() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Saving to another spelling of a document's own path (a `.` part, a `..` part, a linked folder)
+/// is checked against the file as well: a file changed on disk is refused, even with confirmation.
+#[test]
+fn save_refuses_a_changed_file_named_another_way() {
+    let dir = std::env::temp_dir().join(format!("anicraft-save-spelling-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let walk = dir.join("walk.anicraft");
+    crate::format::save(&sample::demo(), &walk).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.open", json!({"path": walk.display().to_string()}));
+    std::fs::write(&walk, "a newer version from elsewhere").unwrap();
+
+    let mut spellings = vec![dir.join(".").join("walk.anicraft"), dir.join("sub").join("..").join("walk.anicraft")];
+    let alias = std::env::temp_dir().join(format!("anicraft-save-spelling-alias-{}", std::process::id()));
+    #[cfg(unix)]
+    {
+        let _ = std::fs::remove_file(&alias);
+        std::os::unix::fs::symlink(&dir, &alias).unwrap();
+        spellings.push(alias.join("walk.anicraft"));
+    }
+    for spelling in &spellings {
+        let p = json!({"path": spelling.display().to_string(), "confirm": true});
+        assert!(s.execute("file.save", &p).is_err(), "Save through {} refuses", spelling.display());
+        assert_eq!(std::fs::read_to_string(&walk).unwrap(), "a newer version from elsewhere", "the newer file is intact");
+    }
+    let _ = std::fs::remove_file(&alias);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A copy restored while its original was missing: a file created at that path afterwards is
 /// not replaced by Save, while Save with the path still empty recreates the file.
 #[test]

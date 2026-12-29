@@ -352,7 +352,10 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
     // A file that changed on disk since this document was opened or last saved is not overwritten.
     // The common case is refused here, before anything is written; `save_expecting` checks again
     // just before the replace.
-    let expected = if s.path.as_deref() == Some(path.as_path()) { s.disk_state.clone() } else { None };
+    let expected = match s.path.as_deref() {
+        Some(known) if format::same_save_target(known, &path) => s.disk_state.clone(),
+        _ => None,
+    };
     if let Some(known) = &expected {
         format::check_unchanged(&path, known)?;
     }
