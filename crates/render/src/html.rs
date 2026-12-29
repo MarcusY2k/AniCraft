@@ -784,6 +784,10 @@ impl<'a> Bake<'a> {
                         self.element(&placed, layer, f, start, out, (offset, depth + 1));
                     }
                 }
+                // Leaving the group ends the run too: the members' last run is the group's,
+                // so a raw piece after the group starts a run of its own, as in the evaluator,
+                // and cannot take the identity of a piece inside the group.
+                self.fade_run = None;
             }
             ElementKind::Text(t) => match &t.field {
                 Some(f) => {

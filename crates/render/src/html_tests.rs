@@ -1949,3 +1949,42 @@ fn a_zero_width_stroke_still_fades_its_fill_as_one_group() {
     let st = start(&doc, &mut NoScripts).state;
     assert_eq!(evaluate_player(&doc, &st).groups.len(), 1);
 }
+
+#[test]
+fn a_fade_run_does_not_continue_across_a_group_in_the_page() {
+    // Two raw pieces at half alpha, a group holding two more at that alpha, then two after the
+    // group: the page gives the pieces after the group an identity of their own, not the one
+    // inside the group, and the player fades the six as the evaluator does.
+    let raw = |id: u64, x: f32| {
+        let mut shape = Shape::filled(Path::rect(x, 10.0, 10.0, 10.0), Paint::Solid(Rgba::hex(0xff0000)));
+        shape.merge = true;
+        Arc::new(Element {
+            id: ElementId(id),
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: ColorEffect::Alpha(0.5),
+            kind: ElementKind::Shape(shape),
+        })
+    };
+    let group = Arc::new(Element {
+        id: ElementId(2),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::None,
+        kind: ElementKind::group(LayerId(2), vec![raw(3, 30.0), raw(4, 40.0)]),
+    });
+    let mut doc = Document::default();
+    Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap().elements =
+        vec![raw(1, 10.0), raw(5, 20.0), group, raw(6, 50.0), raw(7, 60.0)];
+    let m = movie(&doc, &HtmlOptions::default());
+    let items = m.json["contents"][0]["l"][0]["e"].as_array().unwrap();
+    let mg: Vec<Option<u64>> = items.iter().map(|i| i["mg"].as_u64()).collect();
+    assert_eq!(mg.len(), 6, "{items:?}");
+    assert!(mg.iter().all(Option::is_some), "{mg:?}");
+    assert!(mg[0] == mg[1] && mg[2] == mg[3] && mg[4] == mg[5], "{mg:?}");
+    assert!(mg[0] != mg[2] && mg[2] != mg[4] && mg[0] != mg[4], "{mg:?}");
+    let mut js = Js::new(&m);
+    js.eval("P.start()");
+    let st = start(&doc, &mut NoScripts).state;
+    same_display_list(&mut js, &m, &doc, &st, "a fade run across a group");
+}
