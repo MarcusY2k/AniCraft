@@ -40,8 +40,8 @@ current frame for PNG and SVG stills. Frame numbers for a still count from the c
 **Publish Settings** (below): you can turn on just the one format you need.
 
 If the file is already there, AniCraft asks before replacing it. A sprite sheet asks if either
-the PNG or its frame map is there, and a PNG or SVG sequence asks if the folder already holds
-exported frames of its kind.
+the PNG or its frame map is there, and a PNG or SVG sequence asks if a frame it would write is
+already there. An export never replaces the document it was made from, even when you confirm.
 
 ## Notes on each format
 
@@ -253,6 +253,9 @@ layout, with each frame's rectangle, size and duration in milliseconds. Every fr
 the durations add up to the movie's running time within a millisecond at any frame rate. In Publish Settings you can set the
 **Columns** (or **Auto**), **Padding** and **Scale**. It is transparent unless you turn on the
 stage colour.
+layout, with each frame's rectangle, size and duration. The sheet's file must end in `.png`.
+In Publish Settings you can set the **Columns** (or **Auto**), **Padding** and **Scale**. It is
+transparent unless you turn on the stage colour.
 
 ### Lottie
 
@@ -372,7 +375,11 @@ Settings.
    skipped and why (video in a browser, audio with no sounds), what it left out, or why it
    failed.
 
-One failing format doesn't stop the others.
+One failing format doesn't stop the others. The report still lists every format that was
+published, and a publish that had a failure or was cancelled is shown as a failure to scripts
+and assistants, with the report alongside it (see [working headless](working-headless.md)).
+When artwork was left out of a frame because it was too large to draw, the report says so for
+that format, and the result carries the same warning.
 
 ## In the web version
 

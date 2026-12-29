@@ -71,7 +71,7 @@ fn early_pipe_eof_cannot_authorize_discovery_while_the_source_is_locked() {
         let dir = root.join("Recovery");
         let source = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
         let id = source.id().to_owned();
-        source.checkpoint(&Session::default().doc, None).unwrap().flush().unwrap();
+        source.checkpoint(&Session::default().doc, None, None).unwrap().flush().unwrap();
         let mut child = process(root, "locked").env(REOPEN_PIPE, "dx12").env(REOPEN_SESSIONS, &id).stdin(Stdio::piped()).spawn().unwrap();
         // Reproduce the adverse close order explicitly, independent of the OS scheduling it.
         drop(child.stdin.take());
@@ -332,7 +332,7 @@ fn confirmed_loss_uses_the_production_handoff() {
             // A separate owner stays live across both sides of the restart.
             let dir = root.join("Recovery");
             let other = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
-            other.checkpoint(&Session::default().doc, None).unwrap().flush().unwrap();
+            other.checkpoint(&Session::default().doc, None, None).unwrap().flush().unwrap();
             let child = process(root, role).spawn().unwrap();
             let pid = child.id();
             assert_eq!(wait(child), 0);

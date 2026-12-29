@@ -755,6 +755,23 @@ fn convert_to_symbol_and_break_apart_preserve_pixels() {
     assert_eq!(commands_png(&s), before);
 }
 
+#[test]
+fn break_apart_of_a_half_faded_outlined_shape_keeps_its_pixels() {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 10, "y": 10, "w": 80, "h": 60, "fill": "#ff0000", "stroke": "#0000ff", "stroke_width": 40, "object": true}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Thing"}));
+    let opaque = commands_png(&s);
+    run(&mut s, "element.set_alpha", json!({"alpha": 0.5}));
+    let faded = commands_png(&s);
+    assert_ne!(faded, opaque, "the fade must show before break apart");
+    run(&mut s, "modify.break_apart", json!({}));
+    assert_eq!(commands_png(&s), faded, "breaking apart must not change how the faded shape looks");
+    // Again: the drawing object becomes raw fill and stroke pieces, still at the same fade.
+    run(&mut s, "modify.break_apart", json!({}));
+    assert_eq!(commands_png(&s), faded, "breaking the faded shape into raw pieces must not change its look either");
+}
+
 fn commands_png(s: &Session) -> Vec<u8> {
     match anicraft_render::render_frame(&s.doc, s.frame, 0.25) {
         Ok(p) => p.to_rgba8(),
@@ -1324,7 +1341,7 @@ fn crash_recovery_round_trip() {
     run(&mut s1, "draw.rect", json!({"x": 10, "y": 10, "w": 50, "h": 40}));
     assert!(s1.is_dirty());
     let mut saver = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
-    saver.write(s1.doc.clone(), s1.path.as_deref());
+    saver.write(s1.doc.clone(), s1.path.as_deref(), s1.original_fingerprint());
     let mut done = false;
     for _ in 0..500 {
         if saver.poll().iter().any(|o| matches!(o, Outcome::Written { .. })) {
@@ -1387,6 +1404,99 @@ fn recovery_never_replaces_a_newer_original() {
     assert!(s2.path.is_none(), "Save asks for a name instead");
     assert!(s2.is_dirty());
     assert_eq!(std::fs::read(&original).unwrap(), b"newer");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A document opened from a file, or saved to one, is not overwritten by its own Save once the
+/// file changed on disk. Save As elsewhere still works, and a file that was deleted is recreated.
+#[test]
+fn save_refuses_a_file_that_changed_on_disk() {
+    let dir = std::env::temp_dir().join(format!("anicraft-save-conflict-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let walk = dir.join("walk.anicraft");
+    let elsewhere = dir.join("copy.anicraft");
+    let at = |p: &std::path::Path| json!({"path": p.display().to_string()});
+
+    // Opened, then another process replaces the file: an ordinary Save is refused and the newer file stays.
+    crate::format::save(&sample::demo(), &walk).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.open", at(&walk));
+    std::fs::write(&walk, "a newer version from elsewhere").unwrap();
+    assert!(s.execute("file.save", &json!({})).is_err(), "Save refuses");
+    assert_eq!(std::fs::read_to_string(&walk).unwrap(), "a newer version from elsewhere");
+    run(&mut s, "file.save_as", at(&elsewhere));
+    assert_eq!(crate::format::load(&elsewhere).unwrap(), sample::demo(), "Save As keeps this version");
+    run(&mut s, "file.save", json!({}));
+    run(&mut s, "file.save", json!({}));
+
+    // Saved by this session: its own saves don't count as changes, and a deleted file is recreated.
+    let mut t = Session::new(sample::demo());
+    run(&mut t, "file.save", json!({"path": walk.display().to_string(), "confirm": true}));
+    run(&mut t, "file.save", json!({}));
+    std::fs::remove_file(&walk).unwrap();
+    run(&mut t, "file.save", json!({}));
+    assert!(walk.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Saving to another spelling of a document's own path (a `.` part, a `..` part, a linked folder)
+/// is checked against the file as well: a file changed on disk is refused, even with confirmation.
+#[test]
+fn save_refuses_a_changed_file_named_another_way() {
+    let dir = std::env::temp_dir().join(format!("anicraft-save-spelling-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    let walk = dir.join("walk.anicraft");
+    crate::format::save(&sample::demo(), &walk).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.open", json!({"path": walk.display().to_string()}));
+    std::fs::write(&walk, "a newer version from elsewhere").unwrap();
+
+    let alias = std::env::temp_dir().join(format!("anicraft-save-spelling-alias-{}", std::process::id()));
+    #[cfg(unix)]
+    {
+        let _ = std::fs::remove_file(&alias);
+        std::os::unix::fs::symlink(&dir, &alias).unwrap();
+    }
+    let spellings: Vec<std::path::PathBuf> = [dir.join(".").join("walk.anicraft"), dir.join("sub").join("..").join("walk.anicraft")]
+        .into_iter()
+        .chain(cfg!(unix).then(|| alias.join("walk.anicraft")))
+        .collect();
+    for spelling in &spellings {
+        let p = json!({"path": spelling.display().to_string(), "confirm": true});
+        assert!(s.execute("file.save", &p).is_err(), "Save through {} refuses", spelling.display());
+        assert_eq!(std::fs::read_to_string(&walk).unwrap(), "a newer version from elsewhere", "the newer file is intact");
+    }
+    let _ = std::fs::remove_file(&alias);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A copy restored while its original was missing: a file created at that path afterwards is
+/// not replaced by Save, while Save with the path still empty recreates the file.
+#[test]
+fn a_file_created_after_restoring_a_missing_original_is_not_replaced() {
+    let dir = std::env::temp_dir().join(format!("anicraft-crash-absent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("a.anicraft");
+    let d = dir.display().to_string();
+    let mut s = Session::new(sample::demo());
+    s.path = Some(original.clone());
+    let mut meta = crate::recovery::RecoveryMeta::describe("gone", &s.doc, Some(&original));
+    meta.saved_at = 1;
+    crate::recovery::write(&dir, "gone", &s.doc, &meta).unwrap();
+
+    let mut s2 = Session::default();
+    run(&mut s2, "file.recover", json!({"dir": d, "session": "gone"}));
+    assert_eq!(s2.path.as_deref(), Some(original.as_path()), "a missing original keeps its path");
+    std::fs::write(&original, b"created by someone else").unwrap();
+    assert!(s2.execute("file.save", &json!({})).is_err(), "Save refuses a file created since the restore");
+    assert_eq!(std::fs::read(&original).unwrap(), b"created by someone else", "the created file is intact");
+
+    std::fs::remove_file(&original).unwrap();
+    run(&mut s2, "file.save", json!({}));
+    assert!(original.exists(), "a file still absent is recreated");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

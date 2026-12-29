@@ -752,11 +752,11 @@ mod tests {
                 let health = Session::begin(Some(&root), "parent", None).unwrap().unwrap();
                 let recovery = root.join("Recovery");
                 let described = Autosaver::start(SessionLock::acquire(&recovery).unwrap()).unwrap();
-                described.checkpoint(&sample::demo(), None).unwrap().flush().unwrap();
+                described.checkpoint(&sample::demo(), None, None).unwrap().flush().unwrap();
                 let saver = Autosaver::start(SessionLock::acquire(&recovery).unwrap()).unwrap();
                 let id = saver.id();
                 std::fs::create_dir(recovery.join(format!("{id}.json"))).unwrap();
-                let (result, available) = saver.checkpoint(&sample::demo(), None).unwrap().flush_for_restart();
+                let (result, available) = saver.checkpoint(&sample::demo(), None, None).unwrap().flush_for_restart();
                 assert!(result.is_err() && available);
                 assert!(!recovery.join(format!("{id}.json")).is_file(), "no description was written");
                 assert_eq!(format::load(&recovery::document_path(&recovery, id)).unwrap(), sample::demo());
