@@ -1988,3 +1988,31 @@ fn a_fade_run_does_not_continue_across_a_group_in_the_page() {
     let st = start(&doc, &mut NoScripts).state;
     same_display_list(&mut js, &m, &doc, &st, "a fade run across a group");
 }
+
+#[test]
+fn a_lone_raw_piece_in_the_page_has_no_fade_group_as_in_the_evaluator() {
+    // One merged piece at half alpha with nothing else at that fade: the evaluator gives it no
+    // group of its own (it joins no run), so neither may the page, and the player draws it as
+    // the evaluator does.
+    let raw = |id: u64, x: f32| {
+        let mut shape = Shape::filled(Path::rect(x, 10.0, 10.0, 10.0), Paint::Solid(Rgba::hex(0xff0000)));
+        shape.merge = true;
+        Arc::new(Element {
+            id: ElementId(id),
+            name: String::new(),
+            transform: Affine::IDENTITY,
+            color: ColorEffect::Alpha(0.5),
+            kind: ElementKind::Shape(shape),
+        })
+    };
+    let mut doc = Document::default();
+    Arc::make_mut(&mut doc.timeline_mut(0).layers[0]).keyframe_mut(0).unwrap().elements = vec![raw(1, 10.0), rect(2, 40.0, 10.0, 10.0, 10.0, 0x00ff00)];
+    let m = movie(&doc, &HtmlOptions::default());
+    let items = m.json["contents"][0]["l"][0]["e"].as_array().unwrap();
+    assert!(items[0]["mg"].is_null(), "{items:?}");
+    assert!(evaluate_player(&doc, &start(&doc, &mut NoScripts).state).groups.is_empty());
+    let mut js = Js::new(&m);
+    js.eval("P.start()");
+    let st = start(&doc, &mut NoScripts).state;
+    same_display_list(&mut js, &m, &doc, &st, "a lone raw piece");
+}
