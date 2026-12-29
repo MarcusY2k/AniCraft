@@ -386,17 +386,29 @@ pub struct Outcome {
     /// The exporter's report of what it approximated or left out (HTML, Lottie), or why the
     /// format was skipped, failed or stopped.
     pub message: String,
+    /// Whether the exporter left artwork out of a frame (`left_out` in its result): the picture
+    /// is partial.
+    pub left_out: bool,
+    /// The exporter's `warning`, when it gave one (artwork left out, see [`crate::left_out`]).
+    pub warning: String,
 }
 
 impl Outcome {
     pub fn to_json(&self) -> Value {
-        json!({
+        let mut v = json!({
             "format": self.format.key(),
             "label": self.format.label(),
             "status": self.status.key(),
             "files": self.files.iter().map(|f| f.display().to_string()).collect::<Vec<_>>(),
             "message": self.message,
-        })
+        });
+        if self.left_out {
+            v["left_out"] = json!(true);
+        }
+        if !self.warning.is_empty() {
+            v["warning"] = json!(self.warning);
+        }
+        v
     }
 }
 
@@ -413,19 +425,31 @@ impl Report {
     pub fn files(&self) -> Vec<PathBuf> {
         self.outcomes.iter().flat_map(|o| o.files.iter().cloned()).collect()
     }
+    /// Whether a format failed or the run was cancelled: the publish did not finish what it was
+    /// asked. Skipped formats don't count (they were off, or can't be made here).
+    pub fn failed(&self) -> bool {
+        self.count(Status::Failed) > 0 || self.count(Status::Cancelled) > 0
+    }
     /// One sentence per format with something to say (left out, skipped, failed), in order.
     pub fn summary(&self) -> String {
         self.outcomes
             .iter()
-            .filter(|o| !o.message.is_empty())
-            .map(|o| {
-                let m = o.message.trim_end_matches('.');
-                match o.status {
-                    Status::Published => format!("{}: {m}.", o.format.label()),
-                    Status::Skipped => format!("{} skipped: {m}.", o.format.label()),
-                    Status::Failed => format!("{} failed: {m}.", o.format.label()),
-                    Status::Cancelled => format!("{}: {m}.", o.format.label()),
+            .flat_map(|o| {
+                let label = o.format.label();
+                let mut sentences = Vec::new();
+                if !o.message.is_empty() {
+                    let m = o.message.trim_end_matches('.');
+                    sentences.push(match o.status {
+                        Status::Published => format!("{label}: {m}."),
+                        Status::Skipped => format!("{label} skipped: {m}."),
+                        Status::Failed => format!("{label} failed: {m}."),
+                        Status::Cancelled => format!("{label}: {m}."),
+                    });
                 }
+                if !o.warning.is_empty() && o.warning != o.message {
+                    sentences.push(format!("{label}: {}.", o.warning.trim_end_matches('.')));
+                }
+                sentences
             })
             .collect::<Vec<_>>()
             .join(" ")
@@ -481,7 +505,7 @@ impl Publisher {
     }
 
     fn run(&mut self, st: &Step) -> Outcome {
-        let mut out = Outcome { format: st.format, status: Status::Published, files: Vec::new(), message: String::new() };
+        let mut out = Outcome { format: st.format, status: Status::Published, files: Vec::new(), message: String::new(), left_out: false, warning: String::new() };
         if self.control.cancelled() {
             out.status = Status::Cancelled;
             out.message = "not published (cancelled)".into();
@@ -512,6 +536,8 @@ impl Publisher {
             Ok(v) => {
                 out.files.clone_from(&st.outputs);
                 out.message = v.get("report").and_then(Value::as_str).unwrap_or("").to_string();
+                out.left_out = v.get("left_out").and_then(Value::as_bool).unwrap_or(false);
+                out.warning = v.get("warning").and_then(Value::as_str).unwrap_or("").to_string();
             }
             Err(EngineError::Cancelled) => {
                 out.status = Status::Cancelled;
@@ -545,7 +571,16 @@ fn publish_cmd(s: &mut Session, p: &Value) -> Result<Value> {
     job.run_all();
     let report = job.report();
     s.published.extend(report.files());
-    Ok(report.to_json())
+    let v = report.to_json();
+    if report.failed() {
+        // The caller gets the whole report with the error, so it can show each format's files
+        // and messages, and a script or agent sees the failure.
+        let what = if report.count(Status::Failed) > 0 { "publish failed" } else { "publish was cancelled" };
+        let summary = report.summary();
+        let message = if summary.is_empty() { what.to_string() } else { format!("{what}: {summary}") };
+        return Err(EngineError::PublishFailed { message, report: Box::new(v) });
+    }
+    Ok(v)
 }
 
 // ----- the settings commands -------------------------------------------------------------------

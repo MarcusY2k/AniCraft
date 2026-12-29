@@ -364,7 +364,11 @@ Settings.
    skipped and why (video in a browser, audio with no sounds), what it left out, or why it
    failed.
 
-One failing format doesn't stop the others.
+One failing format doesn't stop the others. The report still lists every format that was
+published, and a publish that had a failure or was cancelled is shown as a failure to scripts
+and assistants, with the report alongside it (see [working headless](working-headless.md)).
+When artwork was left out of a frame because it was too large to draw, the report says so for
+that format, and the result carries the same warning.
 
 ## In the web version
 

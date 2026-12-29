@@ -139,6 +139,21 @@ pub enum EngineError {
     /// A running publish was cancelled (ADR 0060).
     #[error("cancelled")]
     Cancelled,
+    /// A publish ran, but a format failed or was cancelled. `report` is the whole report the
+    /// publish made (the same JSON it returns when it succeeds), so the caller still has each
+    /// format's files and messages; `message` says what went wrong.
+    #[error("{message}")]
+    PublishFailed { message: String, report: Box<Value> },
+}
+
+impl EngineError {
+    /// The report of a publish that failed, for the caller to show alongside the error.
+    pub fn report(&self) -> Option<&Value> {
+        match self {
+            EngineError::PublishFailed { report, .. } => Some(report),
+            _ => None,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
