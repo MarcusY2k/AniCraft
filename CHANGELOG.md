@@ -10,6 +10,9 @@
   about each frame file it writes, so a frame another program put there isn't replaced
   without asking, and two formats can't write the same frame. A sprite sheet's image must be
   a `.png` file, with its frame map beside it as `.json`, and the two can't be one file.
+* **Break Apart keeps a faded shape's look.** Breaking apart a half-transparent instance whose
+  artwork is a filled, stroked shape no longer changes how it looks: the shape now fades as one,
+  so where its stroke lies over its fill the two no longer show through each other.
 * **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
   assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
   H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports
