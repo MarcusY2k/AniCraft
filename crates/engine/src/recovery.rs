@@ -59,6 +59,9 @@ pub struct RecoveryMeta {
     /// Movie frames and scenes, for the restore list.
     pub frames: u32,
     pub scenes: usize,
+    /// The original file's fingerprint when this copy was written. `None` when there is no
+    /// original or no file there, and in descriptions written before fingerprints existed.
+    pub original_fingerprint: Option<format::Fingerprint>,
 }
 
 impl RecoveryMeta {
@@ -73,14 +76,22 @@ impl RecoveryMeta {
             app: env!("CARGO_PKG_VERSION").to_string(),
             frames: doc.frame_count(),
             scenes: doc.scenes.len(),
+            original_fingerprint: None,
         }
     }
 
-    /// Whether the original was saved after this copy was written.
+    /// Whether the original changed after this copy was written, so restoring must not point
+    /// Save at it. The test is the file's content, not its timestamp: a change in the same
+    /// second is still a change. A missing original has nothing to replace, and a copy with no
+    /// fingerprint (written by an older version) counts as changed while a file is there.
     pub fn original_is_newer(&self) -> bool {
-        let Some(o) = &self.original else { return false };
-        let modified = std::fs::metadata(o).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-        modified.is_some_and(|m| m.as_secs() > self.saved_at)
+        let Some(original) = &self.original else { return false };
+        match format::fingerprint_at(original) {
+            Ok(None) => false,
+            Ok(Some(now)) => self.original_fingerprint.as_ref() != Some(&now),
+            // Can't read it, so can't tell that it matches: conservative.
+            Err(_) => true,
+        }
     }
 }
 
@@ -244,6 +255,8 @@ pub fn write(dir: &Path, id: &str, doc: &Document, meta: &RecoveryMeta) -> Resul
     let mut json = format::to_json(doc)?;
     let mut meta = meta.clone();
     meta.session = id.to_string();
+    // Read here, on the writer's thread, so the window never waits on the disk.
+    meta.original_fingerprint = meta.original.as_deref().and_then(|o| format::fingerprint_at(o).ok().flatten());
     let description = serde_json::to_string_pretty(&meta).map_err(|e| EngineError::Format(e.to_string()));
     if let Ok(description) = &description {
         let body = json.strip_prefix('{').ok_or_else(|| EngineError::Format("expected an .anicraft document object".into()))?;
@@ -1059,6 +1072,40 @@ mod tests {
         assert_eq!(meta.original.as_deref(), Some(original.as_path()));
         assert_eq!(format::load(&original).unwrap(), earlier);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_keeps_its_original_path_only_while_the_original_matches_it() {
+        let dir = tmp("original-fingerprint");
+        std::fs::create_dir_all(&dir).unwrap();
+        let original = dir.join("walk.anicraft");
+        let saved = sample::demo();
+        format::save(&saved, &original).unwrap();
+        write(&dir, "same", &saved, &RecoveryMeta::describe("same", &saved, Some(&original))).unwrap();
+        assert!(!load(&dir, "same").unwrap().1.original_is_newer(), "an unchanged original keeps its path");
+
+        // Same length, different bytes: only the content tells the two apart, whatever the clock says.
+        let len = usize::try_from(std::fs::metadata(&original).unwrap().len()).unwrap();
+        std::fs::write(&original, vec![b' '; len]).unwrap();
+        assert!(load(&dir, "same").unwrap().1.original_is_newer(), "a change in the same second is still a change");
+
+        // A copy from before fingerprints existed has nothing to compare, so it does not keep the path.
+        let legacy = RecoveryMeta {
+            original: Some(original.clone()),
+            original_fingerprint: None,
+            ..RecoveryMeta::describe("legacy", &saved, Some(&original))
+        };
+        assert!(legacy.original_is_newer());
+        let old: RecoveryMeta = serde_json::from_str(
+            r#"{"version":1,"session":"old","original":"/work/walk.anicraft","name":"walk.anicraft","saved_at":5,"app":"0.1","frames":1,"scenes":1}"#,
+        )
+        .unwrap();
+        assert!(old.original_fingerprint.is_none() && old.original.is_some(), "older descriptions still read");
+
+        // A deleted original has nothing to replace, so the path is kept (Save recreates it).
+        std::fs::remove_file(&original).unwrap();
+        assert!(!load(&dir, "same").unwrap().1.original_is_newer());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

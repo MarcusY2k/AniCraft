@@ -336,11 +336,61 @@ pub(crate) fn read_json(path: &std::path::Path) -> Result<String, EngineError> {
     Ok(crate::vfs::read_to_string(path)?)
 }
 
-pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
+/// What a file's bytes were, as a SHA-256. A document remembers the fingerprint of the file it
+/// was opened or last saved as, so a later save can tell the file was replaced by someone else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Fingerprint(String);
+
+impl Fingerprint {
+    pub fn of(bytes: &[u8]) -> Fingerprint {
+        use sha2::Digest;
+        Fingerprint(format!("{:x}", sha2::Sha256::digest(bytes)))
+    }
+}
+
+/// The fingerprint of the file a save to `path` would replace (a link's target, as [`save`]
+/// writes it), or `None` when there is no file there.
+pub fn fingerprint_at(path: &std::path::Path) -> Result<Option<Fingerprint>, EngineError> {
+    Ok(crate::vfs::digest(&save_target(path)?, |bytes| Fingerprint::of(bytes))?)
+}
+
+/// Refuses, leaving the file as it is, when the file at `path` is no longer the one with
+/// fingerprint `known`. A file that is gone is not a newer version, so a save may recreate it.
+pub fn check_unchanged(path: &std::path::Path, known: &Fingerprint) -> Result<(), EngineError> {
+    match fingerprint_at(path)? {
+        Some(now) if &now != known => Err(EngineError::State(format!(
+            "{} changed on disk after it was opened or last saved, so it was not overwritten. Save As keeps this version under another name; reopen the file to take the version on disk.",
+            path.display()
+        ))),
+        _ => Ok(()),
+    }
+}
+
+/// [`load`], also returning the fingerprint of the bytes it read.
+pub fn load_fingerprinted(path: &std::path::Path) -> Result<(Document, Fingerprint), EngineError> {
+    let text = read_json(path)?;
+    let fingerprint = Fingerprint::of(text.as_bytes());
+    Ok((from_json(&text)?, fingerprint))
+}
+
+/// Saves `doc` to `path`, returning the fingerprint of what was written. An existing read-only
+/// file is never replaced, and a replacement keeps the permissions of the file it replaces.
+pub fn save(doc: &Document, path: &std::path::Path) -> Result<Fingerprint, EngineError> {
     let json = to_json(doc)?;
     // Saving through a symlink writes the file it points at and keeps the link: renaming over
     // the link itself would replace it with a regular file and leave its target unchanged.
     let path = &save_target(path)?;
+    // The rename below would replace a read-only file too (the folder's permissions decide that),
+    // so the refusal is made here.
+    let existing = crate::vfs::permissions(path)?;
+    if existing.as_ref().is_some_and(std::fs::Permissions::readonly) {
+        return Err(EngineError::State(format!(
+            "{} is read-only, so it was not replaced. Save As keeps this document under another name.",
+            path.display()
+        )));
+    }
+    let fingerprint = Fingerprint::of(json.as_bytes());
     // Write next to the target, then rename: a crash mid-write never corrupts the old file.
     // The temp name is short, unguessable and created exclusively, so a planted file or symlink
     // can't redirect the write and a target with a long name stays within the filesystem's
@@ -348,11 +398,12 @@ pub fn save(doc: &Document, path: &std::path::Path) -> Result<(), EngineError> {
     let tmp_name = format!(".anicraft-save-{}.tmp", crate::vfs::random_suffix());
     let tmp = path.parent().map_or_else(|| std::path::PathBuf::from(&tmp_name), |dir| dir.join(&tmp_name));
     crate::vfs::write_new(&tmp, json)?;
-    if let Err(e) = crate::vfs::rename(&tmp, path) {
+    let kept = existing.map_or(Ok(()), |perms| crate::vfs::set_permissions(&tmp, perms));
+    if let Err(e) = kept.and_then(|()| crate::vfs::rename(&tmp, path)) {
         let _ = crate::vfs::remove_file(&tmp);
         return Err(e.into());
     }
-    Ok(())
+    Ok(fingerprint)
 }
 
 /// The file a save to `path` replaces: `path` itself, or the file its symlink chain points at
@@ -421,6 +472,60 @@ mod tests {
         let d = sample::demo();
         let back = from_json(&to_json(&d).unwrap()).unwrap();
         assert_eq!(d, back);
+    }
+
+    #[test]
+    fn saving_over_a_read_only_file_refuses_and_leaves_it_unchanged() {
+        let dir = std::env::temp_dir().join(format!("anicraft-save-readonly-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("walk.anicraft");
+        std::fs::write(&path, "kept").unwrap();
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(true);
+        std::fs::set_permissions(&path, perms).unwrap();
+        assert!(save(&sample::demo(), &path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"kept");
+        let leftovers = std::fs::read_dir(&dir).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().contains("anicraft-save-")).count();
+        assert_eq!(leftovers, 0, "no temp file is left behind");
+        let mut perms = std::fs::metadata(&path).unwrap().permissions();
+        perms.set_readonly(false);
+        std::fs::set_permissions(&path, perms).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn saving_over_a_writable_file_keeps_its_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("anicraft-save-mode-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("walk.anicraft");
+        std::fs::write(&path, "old").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        save(&sample::demo(), &path).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(load(&path).unwrap(), sample::demo());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_file_replaced_after_it_was_read_is_refused_and_a_missing_one_is_not() {
+        let dir = std::env::temp_dir().join(format!("anicraft-save-changed-{}-{}", std::process::id(), crate::vfs::random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("walk.anicraft");
+        let fingerprint = save(&sample::demo(), &path).unwrap();
+        assert_eq!(fingerprint_at(&path).unwrap(), Some(fingerprint.clone()));
+        let (_, read) = load_fingerprinted(&path).unwrap();
+        assert_eq!(read, fingerprint, "reading and writing agree on the bytes");
+        check_unchanged(&path, &fingerprint).unwrap();
+
+        std::fs::write(&path, "someone else's version").unwrap();
+        assert!(check_unchanged(&path, &fingerprint).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's version", "the newer file is untouched");
+
+        std::fs::remove_file(&path).unwrap();
+        check_unchanged(&path, &fingerprint).expect("a deleted file is not a newer version");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[cfg(unix)]

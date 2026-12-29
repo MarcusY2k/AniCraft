@@ -342,6 +342,43 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     mem(|m| m.remove_file(path)).unwrap_or_else(|| std::fs::remove_file(path))
 }
 
+/// Hashes the file at `path` with `digest` and returns only the result, never the bytes, or
+/// `None` where there is no file. Checked as a probe rather than a read: a save may replace this
+/// file, so the folder it is in may be a write-only automation root.
+pub fn digest<T>(path: &Path, digest: impl FnOnce(&[u8]) -> T) -> io::Result<Option<T>> {
+    check(path, Access::Probe)?;
+    let bytes: io::Result<Vec<u8>> = mem(|m| m.read(path)).unwrap_or_else(|| std::fs::read(path));
+    match bytes {
+        Ok(bytes) => Ok(Some(digest(&bytes))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// The permissions of the file at `path`, or `None` where there is no file. The in-memory store
+/// has no permissions, so it always answers `None`.
+pub fn permissions(path: &Path) -> io::Result<Option<std::fs::Permissions>> {
+    check(path, Access::Probe)?;
+    if in_memory() {
+        return Ok(None);
+    }
+    match std::fs::metadata(path) {
+        Ok(meta) => Ok(Some(meta.permissions())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+
+/// Sets the permissions of the file at `path` (`std::fs::set_permissions`). Nothing to set in
+/// the in-memory store.
+pub fn set_permissions(path: &Path, perms: std::fs::Permissions) -> io::Result<()> {
+    check(path, Access::Write)?;
+    if in_memory() {
+        return Ok(());
+    }
+    std::fs::set_permissions(path, perms)
+}
+
 /// The entries of folder `dir`, at most `limit` (none if it can't be read).
 pub fn list(dir: &Path, limit: usize) -> Vec<PathBuf> {
     if check(dir, Access::Read).is_err() {

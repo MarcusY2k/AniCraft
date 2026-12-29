@@ -5,7 +5,7 @@
 
 use crate::params::*;
 use crate::recovery::{self, RecoveryMeta};
-use crate::{CommandSpec, EngineError, Result, Session};
+use crate::{CommandSpec, EngineError, Result, Session, format};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 
@@ -72,7 +72,9 @@ fn recover(s: &mut Session, p: &Value) -> Result<Value> {
     let (doc, meta) = recovery::load(&dir, id)?;
     let newer = meta.original_is_newer();
     let path = if newer { None } else { meta.original.clone() };
-    s.replace_document(doc, path);
+    s.replace_document(doc, path.clone());
+    // The file as it is now is the one Save may replace (it matched the copy, or is gone).
+    s.disk_fingerprint = path.as_deref().and_then(|p| format::fingerprint_at(p).ok().flatten());
     s.mark_unsaved();
     let mut info = s.info();
     info["recovered"] = json!(id);

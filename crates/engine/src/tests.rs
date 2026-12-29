@@ -1390,6 +1390,39 @@ fn recovery_never_replaces_a_newer_original() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A document opened from a file, or saved to one, is not overwritten by its own Save once the
+/// file changed on disk. Save As elsewhere still works, and a file that was deleted is recreated.
+#[test]
+fn save_refuses_a_file_that_changed_on_disk() {
+    let dir = std::env::temp_dir().join(format!("anicraft-save-conflict-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let walk = dir.join("walk.anicraft");
+    let elsewhere = dir.join("copy.anicraft");
+    let at = |p: &std::path::Path| json!({"path": p.display().to_string()});
+
+    // Opened, then another process replaces the file: an ordinary Save is refused and the newer file stays.
+    crate::format::save(&sample::demo(), &walk).unwrap();
+    let mut s = Session::default();
+    run(&mut s, "file.open", at(&walk));
+    std::fs::write(&walk, "a newer version from elsewhere").unwrap();
+    assert!(s.execute("file.save", &json!({})).is_err(), "Save refuses");
+    assert_eq!(std::fs::read_to_string(&walk).unwrap(), "a newer version from elsewhere");
+    run(&mut s, "file.save_as", at(&elsewhere));
+    assert_eq!(crate::format::load(&elsewhere).unwrap(), sample::demo(), "Save As keeps this version");
+    run(&mut s, "file.save", json!({}));
+    run(&mut s, "file.save", json!({}));
+
+    // Saved by this session: its own saves don't count as changes, and a deleted file is recreated.
+    let mut t = Session::new(sample::demo());
+    run(&mut t, "file.save", at(&walk));
+    run(&mut t, "file.save", json!({}));
+    std::fs::remove_file(&walk).unwrap();
+    run(&mut t, "file.save", json!({}));
+    assert!(walk.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn recovery_commands_survive_hostile_params() {
     let dir = std::env::temp_dir().join(format!("anicraft-crash-hostile-{}", std::process::id()));

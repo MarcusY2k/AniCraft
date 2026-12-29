@@ -300,8 +300,10 @@ pub(crate) fn open(s: &mut Session, p: &Value) -> Result<Value> {
     if is_lottie(&path) {
         return open_lottie(s, &path);
     }
-    let doc = format::load(&path)?;
+    let (doc, fingerprint) = format::load_fingerprinted(&path)?;
     s.replace_document(doc, (!untitled).then(|| path.clone()));
+    // What the file held when it was read: a Save refuses once it has changed on disk.
+    s.disk_fingerprint = (!untitled).then_some(fingerprint);
     if unsaved {
         s.mark_unsaved();
     } else if !untitled {
@@ -347,7 +349,13 @@ fn save(s: &mut Session, p: &Value) -> Result<Value> {
         Some(x) => PathBuf::from(x),
         None => s.path.clone().ok_or_else(|| EngineError::Param("no file name yet: pass {\"path\": …}".into()))?,
     };
-    format::save(&s.doc, &path)?;
+    // A file that changed on disk since this document was opened or last saved is not overwritten.
+    if s.path.as_deref() == Some(path.as_path())
+        && let Some(known) = &s.disk_fingerprint
+    {
+        format::check_unchanged(&path, known)?;
+    }
+    s.disk_fingerprint = Some(format::save(&s.doc, &path)?);
     s.path = Some(path.clone());
     // Saved: the document is the .anicraft file now, not the import.
     s.imported = None;

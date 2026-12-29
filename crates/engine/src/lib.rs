@@ -447,6 +447,9 @@ pub struct Session {
     pub state: StateId,
     saved_state: Option<StateId>,
     pub path: Option<PathBuf>,
+    /// The fingerprint of the file at `path` as this session last read or wrote it. A save to
+    /// that path refuses while the file differs (see [`format::check_unchanged`]).
+    pub(crate) disk_fingerprint: Option<format::Fingerprint>,
     /// The Animate file (`.fla`, `.xfl` or XFL folder) this untitled document was imported from
     /// (ADR 0009). It names the document until it is saved, but is never written to: `path`
     /// stays `None`, so Save asks for a new `.anicraft` name.
@@ -627,6 +630,7 @@ impl Session {
             state,
             saved_state: Some(state),
             path: None,
+            disk_fingerprint: None,
             imported: None,
             style: ToolStyle::default(),
             aids: ViewAids::default(),
@@ -789,6 +793,9 @@ impl Session {
         self.style = style;
         self.revision = rev + 1;
         self.path = path;
+        // The new document has no file yet, or its caller sets the fingerprint of the file it
+        // read: never the previous document's.
+        self.disk_fingerprint = None;
         self.history.budget_bytes = budget;
     }
 

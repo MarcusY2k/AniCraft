@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+* **Safer saving over existing files.** Save refuses when the file changed on disk since the
+  document was opened or last saved, so a newer version is not overwritten; Save As still keeps
+  your version under another name, and reopening the file takes the version on disk. A read-only
+  document file is not replaced, and a replaced document keeps its file permissions. A recovery
+  copy no longer points Save at an original that changed after the copy was written, even within
+  the same second.
 * **MP4 video without ffmpeg** (#1073, ADR 0149). **Export Video**, Publish, the command line and
   assistants make MP4 (and, by file name, M4V and MOV through Export Video) with AniCraft's own
   H.264 and AAC encoders, so there is nothing to install. MP4 is now the default for new exports
