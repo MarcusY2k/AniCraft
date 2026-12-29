@@ -257,6 +257,91 @@ fn a_repeated_raw_piece_over_a_seam_does_not_double_paint() {
     }
 }
 
+/// Adds the square `x, y, w, h` to `p`, wound the other way round when `reversed`.
+fn push_square(p: &mut Path, x: f32, y: f32, w: f32, h: f32, reversed: bool) {
+    let v = Vec2::new;
+    let mut pts = vec![v(x, y), v(x + w, y), v(x + w, y + h), v(x, y + h)];
+    if reversed {
+        pts.reverse();
+    }
+    p.move_to(pts[0]);
+    for &q in &pts[1..] {
+        p.line_to(q);
+    }
+    p.close();
+}
+
+/// The largest difference between the joined drawing of `items` and the same items drawn
+/// apart (no run), in `groups`: each is one paint of one colour, so the two must be the same
+/// picture.
+fn joined_against_apart(items: Vec<DisplayItem>, groups: Vec<anicraft_doc::Group>) -> f32 {
+    let apart: Vec<DisplayItem> = items.iter().cloned().map(|i| DisplayItem { joins: false, ..i }).collect();
+    let dl = DisplayList { items: items.clone(), groups: groups.clone(), ..Default::default() };
+    assert!(joined_runs(&dl)[1] != 0, "the second item must join the first");
+    let joined = draw_in(items, groups.clone());
+    let apart = draw_in(apart, groups);
+    joined.data.iter().zip(&apart.data).flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs())).fold(0.0f32, f32::max)
+}
+
+/// Draws `items` in `groups` through the view `draw` uses, over white.
+fn draw_in(items: Vec<DisplayItem>, groups: Vec<anicraft_doc::Group>) -> Pixmap {
+    let dl = DisplayList { items, groups, ..Default::default() };
+    render(&dl, &View { transform: Affine::IDENTITY, width: 100, height: 100, background: Some(Rgba::WHITE) }).unwrap().0
+}
+
+#[test]
+fn two_fills_of_one_colour_wound_against_each_other_unite() {
+    // An opaque fill and a fill of the same colour over it, drawn the other way round: where
+    // they overlap the second must not cancel the first's winding out of the run's union.
+    let mut a = Path::new();
+    push_square(&mut a, 10.0, 10.0, 50.0, 50.0, true);
+    let mut b = Path::new();
+    push_square(&mut b, 30.0, 30.0, 50.0, 50.0, false);
+    let items = vec![item(a, RED, false), item(b, RED, true)];
+    assert!(joined_against_apart(items, Vec::new()) < 1e-4);
+}
+
+#[test]
+fn a_mirrored_fill_unites_with_a_fill_of_its_colour() {
+    // The first fill is mirrored (in x = 50), so its outline winds against the second's; the
+    // same paint, the same picture as drawn apart.
+    let mut a = Path::new();
+    push_square(&mut a, 10.0, 10.0, 50.0, 50.0, false);
+    let mirror = Affine::translate(100.0, 0.0).mul(&Affine::scale(-1.0, 1.0));
+    let mirrored = DisplayItem { transform: mirror, ..item(a, RED, false) };
+    let mut b = Path::new();
+    push_square(&mut b, 30.0, 30.0, 50.0, 50.0, false);
+    let items = vec![mirrored, item(b, RED, true)];
+    assert!(joined_against_apart(items, Vec::new()) < 1e-4);
+}
+
+#[test]
+fn a_hole_in_a_fill_unites_with_a_fill_across_it() {
+    // A fill with a hole (the hole wound against the outline, as a hole is), and a fill of the
+    // same colour crossing the hole's edge: the hole stays a hole where the second fill does
+    // not reach, and the second fill shows where it does.
+    let mut a = Path::new();
+    push_square(&mut a, 10.0, 10.0, 50.0, 50.0, true);
+    push_square(&mut a, 25.0, 25.0, 20.0, 20.0, false);
+    let mut b = Path::new();
+    push_square(&mut b, 20.0, 20.0, 30.0, 30.0, false);
+    let items = vec![item(a, RED, false), item(b, RED, true)];
+    assert!(joined_against_apart(items, Vec::new()) < 1e-4);
+}
+
+#[test]
+fn stroke_outlines_wound_against_each_other_unite_in_a_faded_group() {
+    // Two stroke outlines of one colour in a faded group, one wound against the other and
+    // overlapping it along two edges: their overlap is united, as the group's run needs.
+    let mut a = Path::new();
+    push_square(&mut a, 20.0, 20.0, 50.0, 50.0, false);
+    let mut b = Path::new();
+    push_square(&mut b, 20.0, 30.0, 50.0, 30.0, true);
+    let stroked = |p: Path| DisplayItem { fill: None, stroke: Some(anicraft_doc::Stroke::new(BLUE, 6.0)), group: Some(0), ..item(p, BLUE, true) };
+    let items = vec![stroked(a), stroked(b)];
+    assert!(joined_against_apart(items, faded_half()) < 0.02);
+}
+
 #[test]
 fn an_opaque_stroke_over_its_own_fill_composites_over_it() {
     // A stroke straddling the edge of an opaque fill of the same shape is drawn over the fill,
