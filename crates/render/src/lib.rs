@@ -179,8 +179,8 @@ fn render_cut(dl: &DisplayList, view: &View, cut: bool) -> Result<(Pixmap, Rende
             if op.masks.is_some() { mask_ops.push(op) } else { ops.push(op) }
         }
     }
-    let mut ops = unite_stroke_pieces(ops, &dl.groups);
-    let clips = Clips::new(&dl.clip_parents, &dl.clip_modes, unite_stroke_pieces(mask_ops, &dl.groups));
+    let mut ops = unite_stroke_pieces(ops);
+    let clips = Clips::new(&dl.clip_parents, &dl.clip_modes, unite_stroke_pieces(mask_ops));
     // A clipped op can only touch its clip's area; an op whose clip is empty draws nothing.
     ops.retain_mut(|op| {
         let Some(c) = op.clip else { return true };
@@ -347,8 +347,8 @@ pub struct Fill {
     /// there (`c` is 0) goes src-over onto what is below at once, inside its clip, and leaves
     /// `c` at 0. Clip artwork joins the same way, without that shortcut: a coverage clip
     /// unites with the run's `c` at its end, a soft one composites the run's colour.
-    /// Overlapping outlines of one stroke of one solid colour in a run arrive already united
-    /// (see `unite_stroke_pieces`), since the run counts its fills as side by side and would
+    /// Overlapping pieces of one solid colour in a run arrive already united (see
+    /// `unite_stroke_pieces`), since the run counts its fills as side by side and would
     /// count such an overlap twice; `prepare_scene` unites them the same way, so GPU parity
     /// holds by construction.
     pub run: u32,
@@ -440,8 +440,8 @@ pub fn prepare_scene(dl: &DisplayList, view: &View) -> Result<(Scene, RenderStat
         }
     }
     // The same clips, bounds and culling of clipped fills as `render`.
-    let mut ops = unite_stroke_pieces(ops, &dl.groups);
-    let clips = Clips::new(&dl.clip_parents, &dl.clip_modes, unite_stroke_pieces(mask_ops, &dl.groups));
+    let mut ops = unite_stroke_pieces(ops);
+    let clips = Clips::new(&dl.clip_parents, &dl.clip_modes, unite_stroke_pieces(mask_ops));
     ops.retain_mut(|op| {
         let Some(c) = op.clip else { return true };
         op.bounds = op.bounds.intersect(&clips.bounds(c));
@@ -532,7 +532,6 @@ impl FilterSetup {
             layer: None,
             hairline: false,
             run: 0,
-            stroke: false,
         }
     }
 }
@@ -731,8 +730,6 @@ struct Prepared {
     hairline: bool,
     /// The run of joined fills it is in, or 0 ([`Fill::run`]).
     run: u32,
-    /// The outline of a stroke (not a fill): see [`unite_stroke_pieces`].
-    stroke: bool,
 }
 
 /// Per item, the run of joined fills its paint is in, or 0 ([`Fill::run`]): an item that joins
@@ -778,60 +775,71 @@ fn drop_lone_runs(ops: &mut [Prepared]) {
     }
 }
 
-/// Unites the outlines of one stroke that overlap each other, within a run of joined fills
+/// Unites the pieces of one solid colour that overlap each other, within a run of joined fills
 /// ([`Fill::run`]). The pieces of a closed stroke meet at its corners, where their round caps
-/// overlap; a run adds its fills up as side by side, so such an overlap would be counted twice
-/// (with the group's alpha, visibly darker along the corner). Only consecutive ops of one solid
-/// colour are united, so the order of drawing is kept, and a stroke piece that touches nothing
-/// it overlaps stays as it is. The GPU scene is built by the same function, so the two agree.
-fn unite_stroke_pieces(ops: Vec<Prepared>, groups: &[anicraft_doc::Group]) -> Vec<Prepared> {
-    let mut out: Vec<(Prepared, bool)> = Vec::with_capacity(ops.len());
+/// overlap, and a raw piece can be drawn over its own copy; a run adds its fills up as side by
+/// side, so such an overlap would be counted twice (with the group's alpha, visibly darker along
+/// the corner). A piece joins the last earlier piece of its colour it overlaps, when no piece
+/// between them overlaps it (so the order of drawing is kept where it matters), and a piece that
+/// touches nothing it overlaps stays as it is. Each piece keeps the winding it was drawn with
+/// ([`anicraft_geom::polygons::union_sets`]). The GPU scene is built by the same function, so the
+/// two agree.
+fn unite_stroke_pieces(ops: Vec<Prepared>) -> Vec<Prepared> {
+    // Each united op's pieces, kept apart until the end: each piece is its own region, with the
+    // winding it was drawn with (see `union_sets`).
+    let mut out: Vec<(Prepared, Vec<Vec<Vec<Vec2>>>)> = Vec::with_capacity(ops.len());
     for op in ops {
-        // A piece repeated exactly in one run (the same outline and paint) is the same
-        // coverage again: the run would add it twice and double-paint the overlap.
-        if op.run != 0
-            && out.iter().any(|(prev, _)| {
-                prev.run == op.run
-                    && prev.clip == op.clip
-                    && prev.group == op.group
-                    && prev.masks == op.masks
-                    && prev.rule == op.rule
-                    && prev.stroke == op.stroke
-                    && prev.bounds == op.bounds
-                    && prev.polys == op.polys
-                    && prev.shader.is_solid().is_some()
-                    && prev.shader.is_solid() == op.shader.is_solid()
-            })
-        {
-            continue;
-        }
-        match out.last_mut() {
-            Some((last, united)) if same_paint_overlap(last, &op, groups) => {
-                last.polys.extend(op.polys);
+        // The last piece of this paint that `op` overlaps. `op` joins it even when other pieces
+        // lie between them, as long as none of those overlaps `op`: then the pieces are one
+        // drawing, and the run never covers a pixel twice with the same colour.
+        let target = out.iter().rposition(|(last, _)| same_paint_overlap(last, &op));
+        let target = target.filter(|&t| {
+            out[t + 1..]
+                .iter()
+                .all(|(between, sets)| between.bounds.intersect(&op.bounds).is_empty() || !regions_overlap(&pieces_of(between, sets), &op.polys))
+        });
+        match target {
+            Some(t) => {
+                let (last, sets) = &mut out[t];
+                if sets.is_empty() {
+                    sets.push(std::mem::take(&mut last.polys));
+                }
+                sets.push(op.polys);
                 last.bounds = last.bounds.union(&op.bounds);
-                *united = true;
             }
-            _ => out.push((op, false)),
+            None => out.push((op, Vec::new())),
         }
     }
     out.into_iter()
-        .map(|(mut op, united)| {
-            if united {
-                op.polys = anicraft_geom::polygons::union(std::mem::take(&mut op.polys));
+        .map(|(mut op, sets)| {
+            if !sets.is_empty() {
+                op.polys = anicraft_geom::polygons::union_sets(sets);
             }
             op
         })
         .collect()
 }
 
-/// Whether `b` is the same paint as `a` in the same run, and overlaps it, with one of them a
-/// stroke ([`unite_stroke_pieces`]).
-fn same_paint_overlap(a: &Prepared, b: &Prepared, groups: &[anicraft_doc::Group]) -> bool {
+/// The outlines of a piece in [`unite_stroke_pieces`]: its own, or those of the pieces united into it.
+fn pieces_of(op: &Prepared, sets: &[Vec<Vec<Vec2>>]) -> Vec<Vec<Vec2>> {
+    if sets.is_empty() { op.polys.clone() } else { sets.iter().flatten().cloned().collect() }
+}
+
+/// Whether two regions share area, not just an edge (abutting pieces of a run share one).
+fn regions_overlap(a: &[Vec<Vec2>], b: &[Vec<Vec2>]) -> bool {
+    use anicraft_geom::polygons::{area, union};
+    let both = a.iter().chain(b).cloned().collect();
+    let (wa, wb) = (area(&union(a.to_vec())).abs(), area(&union(b.to_vec())).abs());
+    wa + wb - area(&union(both)).abs() > 1e-2
+}
+
+/// Whether `b` is the same paint as `a` in the same run, and overlaps it ([`unite_stroke_pieces`]).
+/// Fills and stroke outlines alike: a run counts an overlap of one colour once, and a repeated
+/// raw piece lying over its own copy is that one colour, not two layers of it.
+fn same_paint_overlap(a: &Prepared, b: &Prepared) -> bool {
     let solid = a.shader.is_solid();
     a.run != 0
-        && a.group.and_then(|g| groups.get(g as usize)).is_some_and(|g| g.alpha < 1.0 - 1e-4)
         && a.run == b.run
-        && (a.stroke || b.stroke)
         && a.clip == b.clip
         && a.group == b.group
         && a.masks == b.masks
@@ -1257,12 +1265,11 @@ fn prepare(item: &DisplayItem, view: &Affine, surface: IRect, soft: bool, cut: b
                 layer: None,
                 hairline: true,
                 run: 0,
-                stroke: false,
             });
         }
         return out;
     }
-    let mut push = |mut polys: Vec<Vec<Vec2>>, rule, shader: Shader, run: u32, stroke: bool| {
+    let mut push = |mut polys: Vec<Vec<Vec2>>, rule, shader: Shader, run: u32| {
         if shader.is_solid().is_some_and(|c| c[3] <= 0.0) {
             return;
         }
@@ -1271,12 +1278,12 @@ fn prepare(item: &DisplayItem, view: &Affine, surface: IRect, soft: bool, cut: b
             if cut && beyond {
                 drop_unseen(&mut polys, surface);
             }
-            out.push(Prepared { polys, rule, shader, bounds: b, clip, masks, group, layer: None, hairline: false, run, stroke });
+            out.push(Prepared { polys, rule, shader, bounds: b, clip, masks, group, layer: None, hairline: false, run });
         }
     };
 
     if is_mask {
-        push(lines.iter().map(|l| l.points.clone()).collect(), item.fill_rule, Shader::Solid([1.0; 4]), run, false);
+        push(lines.iter().map(|l| l.points.clone()).collect(), item.fill_rule, Shader::Solid([1.0; 4]), run);
         return out;
     }
     // The stroke is outlined from the flattened lines first, so the fill can then take them
@@ -1302,12 +1309,12 @@ fn prepare(item: &DisplayItem, view: &Affine, surface: IRect, soft: bool, cut: b
             }
             _ => Shader::new(fill, &m, &item.color, item.image.as_ref()).smoothed(item.smooth),
         };
-        push(polys, item.fill_rule, shader, run, false);
+        push(polys, item.fill_rule, shader, run);
     }
     if let Some((polys, shader)) = stroke {
-        // A stroke piece is a run only with other stroke pieces, in a faded group (see
-        // `joined_runs`). A filled shape's stroke is a second paint over its fill.
-        push(polys, FillRule::NonZero, shader, if item.fill.is_none() { run } else { 0 }, true);
+        // A stroke with no fill is one paint, a run with its neighbours (see `joined_runs`). A
+        // filled shape's stroke is a second paint over its fill.
+        push(polys, FillRule::NonZero, shader, if item.fill.is_none() { run } else { 0 });
     }
     out
 }
