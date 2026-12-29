@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-29)
 
 * **Absent Tools colours are marked with a red slash** (#1045). When the fill or stroke is
   No colour, its Tools swatch now shows a red slash, so an absent colour no longer looks like
@@ -119,7 +119,6 @@
   the background is still written, so a crash then no longer loses work autosave should have
   protected. Only painting waits for the window to be shown again.
 
-## 0.4.0 (2026-12-28)
 
 * **Selecting a frame selects its artwork for Edit Multiple Frames** (#1025, #1077). Clicking a
   frame cell with **Edit Multiple Frames** on now takes its artwork as the multi-frame selection,

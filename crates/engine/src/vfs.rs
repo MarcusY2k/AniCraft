@@ -869,6 +869,9 @@ mod tests {
         assert_eq!(std::fs::read(&a).unwrap(), b"old a");
         assert!(b.is_dir());
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2, "no temporary or old-version file is left");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn a_file_is_the_same_as_its_other_spellings_and_probes_say_what_is_there() {
         let dir = std::env::temp_dir().join(format!("anicraft-vfs-same-{}-{}", std::process::id(), random_suffix()));
@@ -933,6 +936,12 @@ mod tests {
             write_staged(Path::new("out/a.png"), b"new").unwrap();
             assert_eq!(read(Path::new("out/a.png")).unwrap(), b"new");
             assert_eq!(take_written(), vec![(PathBuf::from("out").join("a.png"), b"new".to_vec())], "only the committed file is handed back");
+        })
+        .join()
+        .unwrap();
+    }
+
+    #[test]
     fn in_memory_files_are_the_same_by_their_normalized_name() {
         std::thread::spawn(|| {
             use_memory();
