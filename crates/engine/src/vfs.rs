@@ -356,11 +356,23 @@ pub fn sha256_hex(path: &Path) -> io::Result<Option<String>> {
             Err(e) => Err(e),
         };
     }
+    // Only a regular file is read. The metadata is checked before opening, since opening a FIFO
+    // for reading blocks; the opened handle is checked again in case the path changed meanwhile.
+    let not_regular = || io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not a regular file", path.display()));
+    match std::fs::metadata(path) {
+        Ok(meta) if !meta.is_file() => return Err(not_regular()),
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    }
     let mut file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
+    if !file.metadata()?.is_file() {
+        return Err(not_regular());
+    }
     let mut hash = sha2::Sha256::new();
     let mut piece = vec![0u8; 64 * 1024];
     loop {
@@ -479,6 +491,15 @@ mod tests {
         assert_eq!(Writer::create_new(&f).err().map(|e| e.kind()), Some(io::ErrorKind::AlreadyExists));
         assert_eq!(std::fs::read(&f).unwrap(), b"a");
         assert_ne!(random_suffix(), random_suffix());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn fingerprinting_refuses_what_is_not_a_regular_file() {
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-{}-{}", std::process::id(), random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        assert_eq!(sha256_hex(&dir).unwrap_err().kind(), io::ErrorKind::InvalidInput, "a folder is not hashed");
+        assert_eq!(sha256_hex(&dir.join("missing.anicraft")).unwrap(), None);
         std::fs::remove_dir_all(&dir).ok();
     }
 

@@ -1144,6 +1144,9 @@ mod tests {
         let saver = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
         let id = saver.id().to_owned();
         saver.checkpoint(&saved, Some(&original), Some(read)).unwrap().flush().unwrap();
+        // Dropping the writer stops it and closes its lock, keeping the copy. The loader refuses a
+        // live session, so the copy is only read once the session has ended.
+        drop(saver);
         assert!(load(&dir, &id).unwrap().1.original_is_newer(), "a checkpoint records the session's baseline too");
         std::fs::remove_dir_all(&dir).unwrap();
     }
