@@ -257,6 +257,23 @@ fn a_repeated_raw_piece_over_a_seam_does_not_double_paint() {
     }
 }
 
+#[test]
+fn an_opaque_stroke_over_its_own_fill_composites_over_it() {
+    // A stroke straddling the edge of an opaque fill of the same shape is drawn over the fill,
+    // as the golden frame and the Lottie export show. Joined, its outside half would be summed
+    // side by side with the fill and read as the fill's colour instead of the stroke's.
+    let edge = Path::rect(20.0, 20.0, 50.0, 50.0);
+    let items = vec![
+        item(edge.clone(), RED, false),
+        DisplayItem { fill: None, stroke: Some(anicraft_doc::Stroke::new(BLUE, 6.0)), ..item(edge, BLUE, true) },
+    ];
+    let apart: Vec<DisplayItem> = items.iter().cloned().map(|i| DisplayItem { joins: false, ..i }).collect();
+    let joined = draw(items, askew(), Some(Rgba::WHITE));
+    let apart = draw(apart, askew(), Some(Rgba::WHITE));
+    let worst = joined.data.iter().zip(&apart.data).flat_map(|(a, b)| a.iter().zip(b).map(|(x, y)| (x - y).abs())).fold(0.0f32, f32::max);
+    assert!(worst < 1e-4, "{worst}");
+}
+
 /// A closed square stroke at half opacity in one group: as one outline, or as the four side
 /// pieces a merge cuts it into, whose round caps overlap at the corners.
 fn stroked_square(pieces: bool) -> DisplayList {
