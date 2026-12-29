@@ -198,21 +198,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     let Some(job) = app.publish.job.as_mut() else { return };
     let mut finished = false;
     match &mut job.runner {
-        Runner::Thread(rx) => {
-            while let Ok(m) = rx.try_recv() {
-                match m {
-                    Msg::Started(f) => job.running = Some(f),
-                    Msg::Done(o) => {
-                        job.running = None;
-                        job.done.push(*o);
-                    }
-                    Msg::Finished => finished = true,
-                }
-            }
-            if !finished && matches!(rx.try_recv(), Err(std::sync::mpsc::TryRecvError::Disconnected)) {
-                finished = true; // the worker is gone: what it reported is the report
-            }
-        }
+        Runner::Thread(rx) => finished = drain_worker(rx, &mut job.running, &mut job.done),
         Runner::Here(p) => {
             // A frame shows which format runs before it runs (it holds this thread).
             match (job.running, p.current()) {
@@ -233,28 +219,61 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     }
 }
 
+/// Takes every message the worker has sent so far, in order: the format it started, the outcomes
+/// it finished (kept, in `done`), and whether the job is over. The job is over when the worker
+/// says so, or when it is gone (what it reported is the report).
+fn drain_worker(rx: &std::sync::mpsc::Receiver<Msg>, running: &mut Option<PublishFormat>, done: &mut Vec<Outcome>) -> bool {
+    loop {
+        match rx.try_recv() {
+            Ok(Msg::Started(f)) => *running = Some(f),
+            Ok(Msg::Done(o)) => {
+                *running = None;
+                done.push(*o);
+            }
+            Ok(Msg::Finished) => return true,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return false,
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => return true,
+        }
+    }
+}
+
+/// The final status line of a publish, and whether it is an error. An archive that could not be
+/// made is always an error, and it comes first, so a failed download is never shown as success
+/// (the counts follow it).
+fn final_status(ok: usize, failed: usize, skipped: usize, cancelled: bool, files: usize, archive: Option<&str>) -> (String, bool) {
+    let counts = if cancelled {
+        trn!("Publish cancelled after {n} format", "Publish cancelled after {n} formats", ok)
+    } else if failed > 0 {
+        trn!("Published {n} format; {failed} failed. The report says why.", "Published {n} formats; {failed} failed. The report says why.", ok, failed = failed)
+    } else if skipped > 0 {
+        trn!("Published {n} format; {skipped} skipped (see the report)", "Published {n} formats; {skipped} skipped (see the report)", ok, skipped = skipped)
+    } else {
+        trn!("Published {n} format ({files} files)", "Published {n} formats ({files} files)", ok, files = files)
+    };
+    match archive {
+        Some(e) => (format!("{} {counts}", tr!("Could not make the archive: {e}", e = e)), true),
+        None => (counts, !cancelled && failed > 0),
+    }
+}
+
 fn finish(app: &mut App, job: Job) {
     let report = Report { outcomes: job.done };
     let files = report.files();
     app.s.published.extend(files.iter().cloned());
+    let mut archive = None;
     if crate::platform::WEB {
         // In a browser the files are in memory: they go to the downloads, in one ZIP when there
         // are several (ADR 0060).
         let (files, failed) = crate::platform::as_one_download(anicraft_engine::vfs::take_written(), Some(&job.name));
         crate::platform::deliver(files);
-        if let Some(e) = failed {
-            app.status_err(tr!("Could not make the archive: {e}", e = e));
-        }
+        archive = failed;
     }
     let (ok, failed, skipped) = (report.count(Status::Published), report.count(Status::Failed), report.count(Status::Skipped));
-    if report.count(Status::Cancelled) > 0 {
-        app.status_ok(trn!("Publish cancelled after {n} format", "Publish cancelled after {n} formats", ok));
-    } else if failed > 0 {
-        app.status_err(trn!("Published {n} format; {failed} failed. The report says why.", "Published {n} formats; {failed} failed. The report says why.", ok, failed = failed));
-    } else if skipped > 0 {
-        app.status_ok(trn!("Published {n} format; {skipped} skipped (see the report)", "Published {n} formats; {skipped} skipped (see the report)", ok, skipped = skipped));
+    let (text, is_error) = final_status(ok, failed, skipped, report.count(Status::Cancelled) > 0, files.len(), archive.as_deref());
+    if is_error {
+        app.status_err(text);
     } else {
-        app.status_ok(trn!("Published {n} format ({files} files)", "Published {n} formats ({files} files)", ok, files = files.len()));
+        app.status_ok(text);
     }
     app.publish.report = Some(report);
 }
@@ -935,6 +954,13 @@ fn report_rows(ui: &mut egui::Ui, r: &Report) {
                     ui.add(egui::Label::new(text(Type::Caption, sentence(&crate::i18n::t_dyn(&o.message)))).wrap());
                 });
             }
+            if !o.warning.is_empty() && o.warning != o.message {
+                // Artwork was left out: the picture is partial, and the report says so.
+                ui.horizontal(|ui| {
+                    ui.add_space(128.0);
+                    ui.add(egui::Label::new(text(Type::Caption, sentence(&crate::i18n::t_dyn(&o.warning)))).wrap());
+                });
+            }
         }
     });
     if let Some(dir) = r.files().first().and_then(|f| f.parent()).filter(|d| !d.as_os_str().is_empty()) {
@@ -991,6 +1017,52 @@ mod tests {
         open_settings_from_report(&mut app);
         assert!(app.publish.open);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn outcome(format: PublishFormat, status: Status) -> Outcome {
+        Outcome { format, status, files: Vec::new(), message: String::new(), left_out: false, warning: String::new() }
+    }
+
+    #[test]
+    fn every_outcome_the_worker_sent_is_kept_even_when_it_arrives_with_the_end() {
+        // A Done that arrives between two receives used to be lost; the drain keeps every one.
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Msg::Started(PublishFormat::Html)).unwrap();
+        tx.send(Msg::Done(Box::new(outcome(PublishFormat::Html, Status::Published)))).unwrap();
+        tx.send(Msg::Started(PublishFormat::Svg)).unwrap();
+        tx.send(Msg::Done(Box::new(outcome(PublishFormat::Svg, Status::Failed)))).unwrap();
+        tx.send(Msg::Finished).unwrap();
+        let (mut running, mut done) = (None, Vec::new());
+        assert!(drain_worker(&rx, &mut running, &mut done), "Finished ends the job");
+        let kept: Vec<Status> = done.iter().map(|o| o.status).collect();
+        assert_eq!(kept, [Status::Published, Status::Failed]);
+        assert_eq!(running, None, "the Done cleared the format that ran");
+    }
+
+    #[test]
+    fn a_worker_that_is_gone_finishes_the_job_and_keeps_what_it_sent() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        tx.send(Msg::Done(Box::new(outcome(PublishFormat::Gif, Status::Published)))).unwrap();
+        drop(tx);
+        let (mut running, mut done) = (None, Vec::new());
+        assert!(drain_worker(&rx, &mut running, &mut done));
+        assert_eq!(done.len(), 1);
+        // Nothing sent yet and the worker still there: the job goes on.
+        let (_tx2, rx2) = std::sync::mpsc::channel::<Msg>();
+        assert!(!drain_worker(&rx2, &mut running, &mut done));
+    }
+
+    #[test]
+    fn a_failed_archive_is_an_error_even_when_every_format_published() {
+        let (text, is_error) = final_status(2, 0, 0, false, 2, Some("disk full"));
+        assert!(is_error, "{text}");
+        assert!(text.contains("disk full") && text.contains("Published 2 formats"), "{text}");
+        let (text, is_error) = final_status(2, 0, 0, false, 2, None);
+        assert!(!is_error && text.starts_with("Published 2 formats"), "{text}");
+        let (_, is_error) = final_status(1, 1, 0, false, 1, None);
+        assert!(is_error, "a failed format is an error");
+        let (_, is_error) = final_status(0, 0, 1, true, 0, None);
+        assert!(!is_error, "a cancelled publish is not reported as an error here, as before");
     }
 
     #[test]
