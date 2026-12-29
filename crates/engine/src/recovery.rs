@@ -795,7 +795,7 @@ mod tests {
         // Model a busy writer: the real worker sees both jobs queued before reading either.
         let (checkpoint_tx, checkpoint_rx) = std::sync::mpsc::channel();
         let checkpoint_tx = Arc::new(checkpoint_tx);
-        let mut checkpoint = saver.checkpoint(&session.doc, session.path.as_deref(), None).unwrap();
+        let mut checkpoint = saver.checkpoint(&session.doc, session.path.as_deref(), session.original_fingerprint()).unwrap();
         checkpoint.tx = Arc::downgrade(&checkpoint_tx);
         let (worker_dir, worker_id) = (dir.clone(), id.clone());
         saver.thread = Some(std::thread::spawn(move || {
