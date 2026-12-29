@@ -326,7 +326,6 @@ fn hostile_point_edits_embeds_and_change_events_never_panic() {
     }
 }
 
-
 /// An open path can hide the end of the string. When those glyphs reappear after a flip or a
 /// turn, the local minimum no longer describes the selection's upper left corner on stage.
 #[test]
