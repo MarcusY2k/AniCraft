@@ -755,6 +755,23 @@ fn convert_to_symbol_and_break_apart_preserve_pixels() {
     assert_eq!(commands_png(&s), before);
 }
 
+#[test]
+fn break_apart_of_a_half_faded_outlined_shape_keeps_its_pixels() {
+    let mut s = Session::default();
+    run(&mut s, "draw.rect", json!({"x": 10, "y": 10, "w": 80, "h": 60, "fill": "#ff0000", "stroke": "#0000ff", "stroke_width": 40, "object": true}));
+    run(&mut s, "edit.select_all", json!({}));
+    run(&mut s, "modify.convert_to_symbol", json!({"name": "Thing"}));
+    let opaque = commands_png(&s);
+    run(&mut s, "element.set_alpha", json!({"alpha": 0.5}));
+    let faded = commands_png(&s);
+    assert_ne!(faded, opaque, "the fade must show before break apart");
+    run(&mut s, "modify.break_apart", json!({}));
+    assert_eq!(commands_png(&s), faded, "breaking apart must not change how the faded shape looks");
+    // Again: the drawing object becomes raw fill and stroke pieces, still at the same fade.
+    run(&mut s, "modify.break_apart", json!({}));
+    assert_eq!(commands_png(&s), faded, "breaking the faded shape into raw pieces must not change its look either");
+}
+
 fn commands_png(s: &Session) -> Vec<u8> {
     match anicraft_render::render_frame(&s.doc, s.frame, 0.25) {
         Ok(p) => p.to_rgba8(),

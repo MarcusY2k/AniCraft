@@ -791,11 +791,48 @@ fn export_svg(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(cut.noted(json!({"written": path.display().to_string(), "bytes": svg.len(), "frame": frame})))
 }
 
+/// The file sequence export `frame` (0-based, from the movie's first) writes into `dir`:
+/// `frame_00001.png` for the first frame.
+pub(crate) fn frame_file(dir: &std::path::Path, frame: u32, ext: &str) -> PathBuf {
+    dir.join(format!("frame_{:05}.{ext}", frame + 1))
+}
+
+/// The files a sequence export of movie frames `from` to `to` writes into `dir`, with the
+/// export's own limits: each end defaults to the movie's and is kept within it, and nothing is
+/// written when `to` is before `from`. `frame_count` is the movie's.
+pub(crate) fn sequence_files(dir: &std::path::Path, ext: &str, frame_count: u32, from: Option<u32>, to: Option<u32>) -> Vec<PathBuf> {
+    let last = frame_count.saturating_sub(1);
+    let from = from.unwrap_or(0).min(last);
+    let to = to.unwrap_or(last).min(last);
+    if to < from {
+        return Vec::new();
+    }
+    (from..=to).map(|f| frame_file(dir, f, ext)).collect()
+}
+
+/// The sprite sheet's image and its frame map beside it (the same name, `.json`), from the
+/// `path` param. The image must be a PNG, so the map's name can't be another file's, and the
+/// two must be different files (a hard link to the image is refused).
+pub(crate) fn sprite_sheet_files(path: &str) -> Result<[PathBuf; 2]> {
+    let image = PathBuf::from(path);
+    if !image.extension().is_some_and(|e| e.eq_ignore_ascii_case("png")) {
+        return Err(EngineError::Param(format!("the sprite sheet image goes to a .png file, and its frame map beside it as .json: “{path}” is not a .png file")));
+    }
+    let map = image.with_extension("json");
+    // The map is derived from the named image, so comparing the two is not gated on the
+    // automation roots (the image itself was checked against them).
+    let same = crate::vfs::identity_keys_own(&image).iter().any(|k| crate::vfs::identity_keys_own(&map).contains(k));
+    if same || image.to_string_lossy().to_lowercase() == map.to_string_lossy().to_lowercase() {
+        return Err(EngineError::Param(format!("the frame map would be {}, the sheet's own file: name the sheet another file", map.display())));
+    }
+    Ok([image, map])
+}
+
 /// Export Sprite Sheet: movie frames in a grid on one PNG (transparent unless `background`),
 /// and beside it a JSON frame map in the common "JSON hash" layout (frame rectangles, sizes
 /// and per-frame durations) that game engines and tools read.
 fn export_sprite_sheet(s: &mut Session, p: &Value) -> Result<Value> {
-    let path = PathBuf::from(str_req(p, "path")?);
+    let [path, json_path] = sprite_sheet_files(str_req(p, "path")?)?;
     let last = s.doc.frame_count().saturating_sub(1);
     let from = opt_u32(p, "from")?.unwrap_or(0).min(last);
     let to = opt_u32(p, "to")?.unwrap_or(last).min(last);
@@ -879,7 +916,6 @@ fn export_sprite_sheet(s: &mut Session, p: &Value) -> Result<Value> {
             "frameRate": doc.stage.fps,
         }
     });
-    let json_path = path.with_extension("json");
     let text = serde_json::to_string_pretty(&atlas).map_err(|e| EngineError::Format(e.to_string()))?;
     crate::vfs::write(&path, &png)?;
     crate::vfs::write(&json_path, text)?;
@@ -1171,7 +1207,7 @@ fn export_sequence(s: &mut Session, p: &Value) -> Result<Value> {
     for batch in frames.chunks(64) {
         let pngs = batch.par_iter().map(|&f| render_png_noting(doc, f, scale, background, &cut)).collect::<Result<Vec<_>>>()?;
         for (f, png) in batch.iter().zip(pngs) {
-            crate::vfs::write(&dir.join(format!("frame_{:05}.png", f + 1)), png)?;
+            crate::vfs::write(&frame_file(&dir, *f, "png"), png)?;
             files += 1;
         }
         crate::publish::tick(job, batch.len() as u64)?;
@@ -1202,7 +1238,7 @@ fn export_svg_sequence(s: &mut Session, p: &Value) -> Result<Value> {
         let svgs: Vec<String> = batch.par_iter().map(|&f| frame_svg_noting(doc, f, &cut)).collect();
         for (f, svg) in batch.iter().zip(svgs) {
             bytes = bytes.saturating_add(svg.len() as u64);
-            crate::vfs::write(&dir.join(format!("frame_{:05}.svg", f + 1)), svg.as_bytes())?;
+            crate::vfs::write(&frame_file(&dir, *f, "svg"), svg.as_bytes())?;
             files += 1;
         }
         crate::publish::tick(job, batch.len() as u64)?;

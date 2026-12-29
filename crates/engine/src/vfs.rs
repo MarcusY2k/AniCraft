@@ -298,6 +298,101 @@ pub fn exists(path: &Path) -> bool {
     mem(|m| m.is_file(path) || m.is_dir(path)).unwrap_or_else(|| path.exists())
 }
 
+/// Whether something is at `path`, without listing or reading it: `Some(true)` when there is
+/// (a dangling link is an entry too), `Some(false)` when nothing is, and `None` when that can't
+/// be told (automation may not probe the path, or the file system failed).
+pub fn probe_exists(path: &Path) -> Option<bool> {
+    if !crate::access::permitted(path, Access::Probe) {
+        return None;
+    }
+    if let Some(there) = mem(|m| m.is_file(path) || m.is_dir(path)) {
+        return Some(there);
+    }
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Some(true),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(false),
+        Err(_) => None,
+    }
+}
+
+/// Whether `a` and `b` name the same file: the same resolved path (links, `.` and `..`, and
+/// case on the case-insensitive file systems of Windows and macOS), or one existing file under
+/// two names (a hard link: device and inode on Unix, volume serial and file index on Windows).
+/// A path automation may not probe is never the same as another. In memory: the same
+/// normalized name, and a file.
+pub fn same_file(a: &Path, b: &Path) -> bool {
+    let (a, b) = (identity_keys(a), identity_keys(b));
+    a.iter().any(|k| b.contains(k))
+}
+
+/// One way of naming the file at a path, for telling whether two paths are one file
+/// ([`same_file`]): where it resolves to (links in its folders followed, so a file not yet
+/// written through a linked folder matches the same file named directly), and on Unix its
+/// device and inode, and on Windows its volume serial number and file index, so a hard link's
+/// other name matches too. A set of these tells many destinations apart without asking the
+/// file system about every pair (a sequence's frames against Publish's other formats).
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum IdentityKey {
+    Resolved(PathBuf),
+    #[cfg(unix)]
+    Inode(u64, u64),
+    #[cfg(windows)]
+    FileIndex(u64, u64),
+    Memory(PathBuf),
+}
+
+/// Where `path` resolves to, for a path the caller may look at: [`crate::access::resolve`]
+/// without the automation roots (the caller checks those where they apply).
+pub(crate) fn resolved(path: &Path) -> Option<PathBuf> {
+    if in_memory() {
+        return key(path).ok();
+    }
+    crate::access::resolve(path).ok()
+}
+
+/// The identity keys of the file at `path` (written or not): none when automation may not
+/// probe the path.
+pub(crate) fn identity_keys(path: &Path) -> Vec<IdentityKey> {
+    identity_keys_gated(path, true)
+}
+
+/// [`identity_keys`] for the session's own document and a destination already checked
+/// against the automation roots: comparing the two must not go blind because the document
+/// was opened before the roots applied and lies outside them (a hard link to it inside the
+/// write root is still the document). Only equality is revealed, never the file itself.
+pub(crate) fn identity_keys_own(path: &Path) -> Vec<IdentityKey> {
+    identity_keys_gated(path, false)
+}
+
+fn identity_keys_gated(path: &Path, gated: bool) -> Vec<IdentityKey> {
+    if gated && !crate::access::permitted(path, Access::Probe) {
+        return Vec::new();
+    }
+    if in_memory() {
+        return mem(|m| m.is_file(path).then(|| key(path).ok()).flatten()).flatten().map(IdentityKey::Memory).into_iter().collect();
+    }
+    let mut keys = Vec::new();
+    if let Some(r) = resolved(path) {
+        keys.push(IdentityKey::Resolved(r));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let Ok(m) = std::fs::metadata(path) {
+            keys.push(IdentityKey::Inode(m.dev(), m.ino()));
+        }
+    }
+    #[cfg(windows)]
+    {
+        // A read-only handle with the sharing Rust uses by default, so it never blocks a writer;
+        // a path that can't be opened or queried has no key, as on Unix.
+        if let Ok(info) = winapi_util::Handle::from_path_any(path).and_then(|h| winapi_util::file::information(&h)) {
+            keys.push(IdentityKey::FileIndex(info.volume_serial_number(), info.file_index()));
+        }
+    }
+    keys
+}
+
 pub fn is_file(path: &Path) -> bool {
     if check(path, Access::Probe).is_err() {
         return false;
@@ -591,5 +686,50 @@ mod tests {
         .join()
         .unwrap();
         assert!(!in_memory(), "other threads keep the disk");
+    }
+
+    #[test]
+    fn a_file_is_the_same_as_its_other_spellings_and_probes_say_what_is_there() {
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-same-{}-{}", std::process::id(), random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, b, c) = (dir.join("a.txt"), dir.join("b.txt"), dir.join("c.txt"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::write(&b, b"b").unwrap();
+        assert!(same_file(&a, &dir.join(".").join("a.txt")), "the same path spelled another way");
+        assert!(!same_file(&a, &b) && !same_file(&a, &c), "other files, and a missing one, are not the same");
+        assert_eq!((probe_exists(&a), probe_exists(&c)), (Some(true), Some(false)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn a_hard_link_is_the_same_file_and_a_dangling_link_is_an_entry() {
+        let dir = std::env::temp_dir().join(format!("anicraft-vfs-link-{}-{}", std::process::id(), random_suffix()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (a, c) = (dir.join("a.txt"), dir.join("c.txt"));
+        std::fs::write(&a, b"a").unwrap();
+        std::fs::hard_link(&a, &c).unwrap();
+        assert!(same_file(&a, &c), "one file under two names");
+        #[cfg(unix)]
+        {
+            let dangling = dir.join("dangling");
+            std::os::unix::fs::symlink(dir.join("nowhere"), &dangling).unwrap();
+            assert_eq!(probe_exists(&dangling), Some(true), "a link to nothing is still an entry");
+            assert!(!same_file(&a, &dangling));
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn in_memory_files_are_the_same_by_their_normalized_name() {
+        std::thread::spawn(|| {
+            use_memory();
+            put(Path::new("in/walk.anicraft"), b"{}".to_vec()).unwrap();
+            assert!(same_file(Path::new("in/walk.anicraft"), Path::new("in/./walk.anicraft")));
+            assert!(!same_file(Path::new("in/walk.anicraft"), Path::new("in/walk.png")));
+            assert_eq!((probe_exists(Path::new("in")), probe_exists(Path::new("nope"))), (Some(true), Some(false)));
+        })
+        .join()
+        .unwrap();
     }
 }

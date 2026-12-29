@@ -139,6 +139,21 @@ pub enum EngineError {
     /// A running publish was cancelled (ADR 0060).
     #[error("cancelled")]
     Cancelled,
+    /// A publish ran, but a format failed or was cancelled. `report` is the whole report the
+    /// publish made (the same JSON it returns when it succeeds), so the caller still has each
+    /// format's files and messages; `message` says what went wrong.
+    #[error("{message}")]
+    PublishFailed { message: String, report: Box<Value> },
+}
+
+impl EngineError {
+    /// The report of a publish that failed, for the caller to show alongside the error.
+    pub fn report(&self) -> Option<&Value> {
+        match self {
+            EngineError::PublishFailed { report, .. } => Some(report),
+            _ => None,
+        }
+    }
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;
@@ -863,6 +878,9 @@ impl Session {
         // An agent's command names files inside its automation roots only (ADR 0124); checked
         // first, so neither the confirmation below nor the command looks at a refused file.
         access::check_params(id, params).map_err(EngineError::State)?;
+        // An export never replaces the document it was made from, confirmed or not; a bad sprite
+        // sheet destination is refused here, before anything asks about it (ADR 0004).
+        confirm::document_guard(self, id, params)?;
         // Irreversible loss (unsaved work, files on disk) needs explicit consent, whoever asks.
         if let Some(c) = self.confirmation(id, params)
             && c.irreversible
@@ -1096,6 +1114,8 @@ impl Session {
             return Ok(result);
         }
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        // A saved command's or plug-in's export is held to the same rule as any other (ADR 0004).
+        confirm::document_guard(self, id, params)?;
         if let Some(c) = self.confirmation(id, params)
             && c.irreversible
         {
@@ -1558,6 +1578,9 @@ pub fn element_label(doc: &Document, e: &Element) -> String {
 mod tests;
 #[cfg(test)]
 mod access_tests;
+
+#[cfg(test)]
+mod destination_tests;
 
 #[cfg(test)]
 mod parenting_tests;
