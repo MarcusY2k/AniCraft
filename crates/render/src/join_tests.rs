@@ -411,3 +411,22 @@ fn stroke_pieces_overlapping_at_a_corner_cover_it_once_in_a_group() {
     }
     assert!(worst < 0.02, "the pieces differ from the closed stroke by {worst}");
 }
+
+#[test]
+fn a_piece_is_looked_for_only_where_its_bounds_reach() {
+    // Ten thousand small pieces in a grid, none touching another: a query finds the few pieces
+    // beside it, not every piece before it, so uniting a run of pieces is not quadratic in the
+    // run. A piece across a cell's edge is found from either side.
+    let at = |x0: i32, y0: i32, x1: i32, y1: i32| IRect { x0, y0, x1, y1 };
+    let mut near = BoundsIndex::default();
+    for i in 0..10_000usize {
+        let (x, y) = ((i % 100) as i32 * 20, (i / 100) as i32 * 20);
+        near.insert(i, at(x, y, x + 10, y + 10));
+    }
+    let found = near.candidates(at(500, 500, 510, 510));
+    assert!(found.len() <= 4, "{found:?}");
+    near.insert(10_000, at(120, 0, 140, 10));
+    assert!(near.candidates(at(126, 0, 130, 1)).contains(&10_000));
+    assert!(near.candidates(at(138, 0, 139, 1)).contains(&10_000));
+    assert!(!near.candidates(at(300, 300, 301, 301)).contains(&10_000));
+}

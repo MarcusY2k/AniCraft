@@ -788,16 +788,24 @@ fn unite_stroke_pieces(ops: Vec<Prepared>) -> Vec<Prepared> {
     // Each united op's pieces, kept apart until the end: each piece is its own region, with the
     // winding it was drawn with (see `union_sets`).
     let mut out: Vec<(Prepared, Vec<Vec<Vec<Vec2>>>)> = Vec::with_capacity(ops.len());
+    // Where the pieces lie, so an op is compared only with the pieces its bounds touch.
+    let mut near = BoundsIndex::default();
     for op in ops {
-        // The last piece of this paint that `op` overlaps. `op` joins it even when other pieces
-        // lie between them, as long as none of those overlaps `op`: then the pieces are one
-        // drawing, and the run never covers a pixel twice with the same colour.
-        let target = out.iter().rposition(|(last, _)| same_paint_overlap(last, &op));
-        let target = target.filter(|&t| {
-            out[t + 1..]
-                .iter()
-                .all(|(between, sets)| between.bounds.intersect(&op.bounds).is_empty() || !regions_overlap(&pieces_of(between, sets), &op.polys))
-        });
+        // Walking back from the last piece drawn, `op` joins the last piece of this paint it
+        // overlaps, as long as no piece drawn after that one overlaps `op`: then the pieces are
+        // one drawing, and the run never covers a pixel twice with the same colour. A piece of
+        // another paint that overlaps `op` ends the walk, as it would block the join.
+        let mut target = None;
+        for k in near.candidates(op.bounds).into_iter().rev() {
+            let (prev, sets) = &out[k];
+            if same_paint_overlap(prev, &op) {
+                target = Some(k);
+                break;
+            }
+            if regions_overlap(&pieces_of(prev, sets), &op.polys) {
+                break;
+            }
+        }
         match target {
             Some(t) => {
                 let (last, sets) = &mut out[t];
@@ -806,8 +814,12 @@ fn unite_stroke_pieces(ops: Vec<Prepared>) -> Vec<Prepared> {
                 }
                 sets.push(op.polys);
                 last.bounds = last.bounds.union(&op.bounds);
+                near.insert(t, last.bounds);
             }
-            None => out.push((op, Vec::new())),
+            None => {
+                near.insert(out.len(), op.bounds);
+                out.push((op, Vec::new()));
+            }
         }
     }
     out.into_iter()
@@ -823,6 +835,78 @@ fn unite_stroke_pieces(ops: Vec<Prepared>) -> Vec<Prepared> {
 /// The outlines of a piece in [`unite_stroke_pieces`]: its own, or those of the pieces united into it.
 fn pieces_of(op: &Prepared, sets: &[Vec<Vec<Vec2>>]) -> Vec<Vec<Vec2>> {
     if sets.is_empty() { op.polys.clone() } else { sets.iter().flatten().cloned().collect() }
+}
+
+/// The pieces of [`unite_stroke_pieces`] by the cells their bounds cover, so that a query finds
+/// the pieces that may touch a piece's bounds without visiting every piece before it. A piece
+/// too large for the grid is a candidate for every query.
+#[derive(Default)]
+struct BoundsIndex {
+    /// Each piece's current bounds, by its index.
+    bounds: Vec<IRect>,
+    cells: std::collections::HashMap<(i64, i64), Vec<usize>>,
+    wide: Vec<usize>,
+}
+
+/// The side of a grid cell, in pixels.
+const CELL: i64 = 128;
+/// The most cells a piece is filed under, or a query looks in, before it counts as wide.
+const MAX_CELLS: i64 = 256;
+
+/// The cells `b` covers, as inclusive ranges of cell columns and rows.
+fn cell_range(b: &IRect) -> (i64, i64, i64, i64) {
+    (i64::from(b.x0).div_euclid(CELL), i64::from(b.y0).div_euclid(CELL), (i64::from(b.x1) - 1).div_euclid(CELL), (i64::from(b.y1) - 1).div_euclid(CELL))
+}
+
+impl BoundsIndex {
+    /// Files piece `i` (the next one, or one already filed whose bounds have grown) under `b`.
+    fn insert(&mut self, i: usize, b: IRect) {
+        if i == self.bounds.len() {
+            self.bounds.push(b);
+        } else {
+            self.bounds[i] = b;
+        }
+        if b.is_empty() {
+            return;
+        }
+        let (x0, y0, x1, y1) = cell_range(&b);
+        if (x1 - x0 + 1) * (y1 - y0 + 1) > MAX_CELLS {
+            if !self.wide.contains(&i) {
+                self.wide.push(i);
+            }
+            return;
+        }
+        for x in x0..=x1 {
+            for y in y0..=y1 {
+                self.cells.entry((x, y)).or_default().push(i);
+            }
+        }
+    }
+
+    /// The pieces, in index order, whose bounds overlap `b`: all the pieces that could.
+    fn candidates(&self, b: IRect) -> Vec<usize> {
+        if b.is_empty() {
+            return Vec::new();
+        }
+        let (x0, y0, x1, y1) = cell_range(&b);
+        let mut found = if (x1 - x0 + 1) * (y1 - y0 + 1) > MAX_CELLS {
+            (0..self.bounds.len()).collect()
+        } else {
+            let mut found = self.wide.clone();
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    if let Some(at) = self.cells.get(&(x, y)) {
+                        found.extend_from_slice(at);
+                    }
+                }
+            }
+            found
+        };
+        found.sort_unstable();
+        found.dedup();
+        found.retain(|&k| !self.bounds[k].intersect(&b).is_empty());
+        found
+    }
 }
 
 /// Whether two regions share area, not just an edge (abutting pieces of a run share one).
