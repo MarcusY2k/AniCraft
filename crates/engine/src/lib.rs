@@ -447,9 +447,10 @@ pub struct Session {
     pub state: StateId,
     saved_state: Option<StateId>,
     pub path: Option<PathBuf>,
-    /// The fingerprint of the file at `path` as this session last read or wrote it. A save to
-    /// that path refuses while the file differs (see [`format::check_unchanged`]).
-    pub(crate) disk_fingerprint: Option<format::Fingerprint>,
+    /// The state of the file at `path` as this session last read or wrote it, or `None` when
+    /// that is not known. A save to that path refuses while the file differs (see
+    /// [`format::check_unchanged`]).
+    pub(crate) disk_state: Option<format::DiskState>,
     /// The Animate file (`.fla`, `.xfl` or XFL folder) this untitled document was imported from
     /// (ADR 0009). It names the document until it is saved, but is never written to: `path`
     /// stays `None`, so Save asks for a new `.anicraft` name.
@@ -630,7 +631,7 @@ impl Session {
             state,
             saved_state: Some(state),
             path: None,
-            disk_fingerprint: None,
+            disk_state: None,
             imported: None,
             style: ToolStyle::default(),
             aids: ViewAids::default(),
@@ -795,8 +796,23 @@ impl Session {
         self.path = path;
         // The new document has no file yet, or its caller sets the fingerprint of the file it
         // read: never the previous document's.
-        self.disk_fingerprint = None;
+        self.disk_state = None;
         self.history.budget_bytes = budget;
+    }
+
+    /// Records that the file at `path` holds `fingerprint`, as the caller read it (see
+    /// [`format::load_fingerprinted`]): a Save to `path` then refuses once the file changes.
+    pub fn set_disk_fingerprint(&mut self, fingerprint: format::Fingerprint) {
+        self.disk_state = Some(format::DiskState::Present(fingerprint));
+    }
+
+    /// The file at `path` as this session last read or wrote it, when it held one: the baseline
+    /// a recovery copy records. `None` when the baseline is unknown or the file was absent.
+    pub fn original_fingerprint(&self) -> Option<format::Fingerprint> {
+        match &self.disk_state {
+            Some(format::DiskState::Present(fingerprint)) => Some(fingerprint.clone()),
+            Some(format::DiskState::Absent) | None => None,
+        }
     }
 
     /// Drops what the session keeps only to draw faster (its display list and the picture of an

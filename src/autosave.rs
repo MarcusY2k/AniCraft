@@ -193,7 +193,7 @@ impl DocSaver {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn graphics_checkpoint(&self, s: &anicraft_engine::Session) -> Option<recovery::Checkpoint> {
-        self.saver.as_ref()?.checkpoint(s.committed_document().0, s.path.as_deref())
+        self.saver.as_ref()?.checkpoint(s.committed_document().0, s.path.as_deref(), s.original_fingerprint())
     }
 
     /// Writes a copy of unsaved work now, without waiting for the interval (the graphics driver
@@ -205,7 +205,7 @@ impl DocSaver {
         if !s.is_dirty() || self.written == Some(state) {
             return false;
         }
-        self.outstanding = Some(saver.write(doc.clone(), s.path.as_deref()));
+        self.outstanding = Some(saver.write(doc.clone(), s.path.as_deref(), s.original_fingerprint()));
         self.has_copy = true;
         self.written = Some(state);
         self.rev_at_copy = s.revision;
@@ -220,7 +220,7 @@ impl DocSaver {
     pub fn finish(&mut self, s: &anicraft_engine::Session, clean: bool) {
         if let Some(saver) = self.saver.take() {
             let keep = !clean && s.is_dirty();
-            saver.finish(keep.then(|| (s.committed_document().0.clone(), s.path.clone())));
+            saver.finish(keep.then(|| (s.committed_document().0.clone(), s.path.clone(), s.original_fingerprint())));
         }
     }
 
@@ -386,7 +386,7 @@ pub fn tick(app: &mut App, ctx: &egui::Context) {
     let changes = app.s.revision.saturating_sub(r.rev_at_copy);
     if r.due_now || due(unsaved_for, changes, app.s.in_gesture(), &app.prefs) {
         // An `Arc` snapshot: O(1) here; serializing and writing happen on the worker.
-        r.outstanding = Some(saver.write(doc.clone(), app.s.path.as_deref()));
+        r.outstanding = Some(saver.write(doc.clone(), app.s.path.as_deref(), app.s.original_fingerprint()));
         ctx.request_repaint_after(std::time::Duration::from_secs(1));
         r.has_copy = true;
         r.written = Some(state);
@@ -432,6 +432,7 @@ pub fn sample_entries() -> Vec<Entry> {
         document: PathBuf::new(),
         meta: recovery::RecoveryMeta { name: name.into(), original: original.map(PathBuf::from), saved_at: now.saturating_sub(age), frames, scenes, ..Default::default() },
         bytes: 0,
+        original_newer: false,
     };
     let walk = if crate::platform::OS == crate::platform::Os::Windows { "C:\\Users\\you\\Documents\\walk-cycle.anicraft" } else { "/home/you/Documents/walk-cycle.anicraft" };
     // i18n-exempt: document names, as the engine records them

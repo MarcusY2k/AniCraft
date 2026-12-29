@@ -342,17 +342,36 @@ pub fn remove_file(path: &Path) -> io::Result<()> {
     mem(|m| m.remove_file(path)).unwrap_or_else(|| std::fs::remove_file(path))
 }
 
-/// Hashes the file at `path` with `digest` and returns only the result, never the bytes, or
-/// `None` where there is no file. Checked as a probe rather than a read: a save may replace this
-/// file, so the folder it is in may be a write-only automation root.
-pub fn digest<T>(path: &Path, digest: impl FnOnce(&[u8]) -> T) -> io::Result<Option<T>> {
+/// The SHA-256 of the file at `path`, as lowercase hex, or `None` where there is no file. A disk
+/// file is read in fixed-size pieces, so it is never held in memory whole. Checked as a probe
+/// rather than a read: a save may replace this file, so the folder it is in may be a write-only
+/// automation root.
+pub fn sha256_hex(path: &Path) -> io::Result<Option<String>> {
+    use sha2::Digest;
     check(path, Access::Probe)?;
-    let bytes: io::Result<Vec<u8>> = mem(|m| m.read(path)).unwrap_or_else(|| std::fs::read(path));
-    match bytes {
-        Ok(bytes) => Ok(Some(digest(&bytes))),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e),
+    if let Some(stored) = mem(|m| m.read(path)) {
+        return match stored {
+            Ok(bytes) => Ok(Some(format!("{:x}", sha2::Sha256::digest(&bytes)))),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        };
     }
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let mut hash = sha2::Sha256::new();
+    let mut piece = vec![0u8; 64 * 1024];
+    loop {
+        match std::io::Read::read(&mut file, &mut piece) {
+            Ok(0) => break,
+            Ok(n) => hash.update(&piece[..n]),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok(Some(format!("{:x}", hash.finalize())))
 }
 
 /// The permissions of the file at `path`, or `None` where there is no file. The in-memory store

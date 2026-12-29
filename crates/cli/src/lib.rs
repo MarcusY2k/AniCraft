@@ -251,9 +251,11 @@ pub fn open_session(src: Source<'_>) -> Result<Session, CliError> {
             Ok(s)
         }
         Source::File(p) => {
-            let doc = format::load(p).map_err(|source| CliError::Open { path: p.to_owned(), source })?;
+            // The fingerprint of the bytes read is the baseline a Save checks against.
+            let (doc, fingerprint) = format::load_fingerprinted(p).map_err(|source| CliError::Open { path: p.to_owned(), source })?;
             let mut s = Session::new(doc);
             s.path = Some(p.to_owned());
+            s.set_disk_fingerprint(fingerprint);
             Ok(s)
         }
     }
@@ -586,7 +588,7 @@ fn bench_autosave(doc: &anicraft_doc::Document) -> Value {
     let dir = std::env::temp_dir().join(format!("anicraft-bench-recovery-{}", std::process::id()));
     let Ok(mut saver) = SessionLock::acquire(&dir).and_then(Autosaver::start) else { return json!({"error": "no scratch folder"}) };
     let t = Instant::now();
-    saver.write(doc.clone(), None);
+    saver.write(doc.clone(), None, None);
     let ui_us = t.elapsed().as_secs_f64() * 1e6;
     let mut out = json!({"error": "timed out"});
     while t.elapsed().as_secs() < 120 {

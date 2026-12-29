@@ -1324,7 +1324,7 @@ fn crash_recovery_round_trip() {
     run(&mut s1, "draw.rect", json!({"x": 10, "y": 10, "w": 50, "h": 40}));
     assert!(s1.is_dirty());
     let mut saver = Autosaver::start(SessionLock::acquire(&dir).unwrap()).unwrap();
-    saver.write(s1.doc.clone(), s1.path.as_deref());
+    saver.write(s1.doc.clone(), s1.path.as_deref(), s1.original_fingerprint());
     let mut done = false;
     for _ in 0..500 {
         if saver.poll().iter().any(|o| matches!(o, Outcome::Written { .. })) {
@@ -1415,11 +1415,39 @@ fn save_refuses_a_file_that_changed_on_disk() {
 
     // Saved by this session: its own saves don't count as changes, and a deleted file is recreated.
     let mut t = Session::new(sample::demo());
-    run(&mut t, "file.save", at(&walk));
+    run(&mut t, "file.save", json!({"path": walk.display().to_string(), "confirm": true}));
     run(&mut t, "file.save", json!({}));
     std::fs::remove_file(&walk).unwrap();
     run(&mut t, "file.save", json!({}));
     assert!(walk.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A copy restored while its original was missing: a file created at that path afterwards is
+/// not replaced by Save, while Save with the path still empty recreates the file.
+#[test]
+fn a_file_created_after_restoring_a_missing_original_is_not_replaced() {
+    let dir = std::env::temp_dir().join(format!("anicraft-crash-absent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let original = dir.join("a.anicraft");
+    let d = dir.display().to_string();
+    let mut s = Session::new(sample::demo());
+    s.path = Some(original.clone());
+    let mut meta = crate::recovery::RecoveryMeta::describe("gone", &s.doc, Some(&original));
+    meta.saved_at = 1;
+    crate::recovery::write(&dir, "gone", &s.doc, &meta).unwrap();
+
+    let mut s2 = Session::default();
+    run(&mut s2, "file.recover", json!({"dir": d, "session": "gone"}));
+    assert_eq!(s2.path.as_deref(), Some(original.as_path()), "a missing original keeps its path");
+    std::fs::write(&original, b"created by someone else").unwrap();
+    assert!(s2.execute("file.save", &json!({})).is_err(), "Save refuses a file created since the restore");
+    assert_eq!(std::fs::read(&original).unwrap(), b"created by someone else", "the created file is intact");
+
+    std::fs::remove_file(&original).unwrap();
+    run(&mut s2, "file.save", json!({}));
+    assert!(original.exists(), "a file still absent is recreated");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

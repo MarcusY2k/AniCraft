@@ -71,10 +71,18 @@ fn recover(s: &mut Session, p: &Value) -> Result<Value> {
     let id = str_req(p, "session")?;
     let (doc, meta) = recovery::load(&dir, id)?;
     let newer = meta.original_is_newer();
-    let path = if newer { None } else { meta.original.clone() };
-    s.replace_document(doc, path.clone());
-    // The file as it is now is the one Save may replace (it matched the copy, or is gone).
-    s.disk_fingerprint = path.as_deref().and_then(|p| format::fingerprint_at(p).ok().flatten());
+    // The file as it is now is the one Save may replace (it matched the copy, or is gone). If it
+    // cannot be read, the original is dropped rather than replaced without a check.
+    let original = if newer { None } else { meta.original.clone() };
+    let (path, disk) = match original {
+        Some(original) => match format::disk_state_at(&original) {
+            Ok(state) => (Some(original), Some(state)),
+            Err(_) => (None, None),
+        },
+        None => (None, None),
+    };
+    s.replace_document(doc, path);
+    s.disk_state = disk;
     s.mark_unsaved();
     let mut info = s.info();
     info["recovered"] = json!(id);

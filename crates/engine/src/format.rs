@@ -352,18 +352,40 @@ impl Fingerprint {
 /// The fingerprint of the file a save to `path` would replace (a link's target, as [`save`]
 /// writes it), or `None` when there is no file there.
 pub fn fingerprint_at(path: &std::path::Path) -> Result<Option<Fingerprint>, EngineError> {
-    Ok(crate::vfs::digest(&save_target(path)?, |bytes| Fingerprint::of(bytes))?)
+    Ok(crate::vfs::sha256_hex(&save_target(path)?)?.map(Fingerprint))
 }
 
-/// Refuses, leaving the file as it is, when the file at `path` is no longer the one with
-/// fingerprint `known`. A file that is gone is not a newer version, so a save may recreate it.
-pub fn check_unchanged(path: &std::path::Path, known: &Fingerprint) -> Result<(), EngineError> {
-    match fingerprint_at(path)? {
-        Some(now) if &now != known => Err(EngineError::State(format!(
+/// What the file at a document's path was when the document last read or wrote it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DiskState {
+    /// The file held these bytes.
+    Present(Fingerprint),
+    /// There was no file there.
+    Absent,
+}
+
+/// The state of the file at `path` now.
+pub fn disk_state_at(path: &std::path::Path) -> Result<DiskState, EngineError> {
+    Ok(fingerprint_at(path)?.map_or(DiskState::Absent, DiskState::Present))
+}
+
+/// Refuses, leaving the file as it is, when the file at `path` is no longer in state `known`:
+/// its bytes changed, or a file appeared where there was none. A file that is gone is not a
+/// newer version, so a save may recreate it.
+pub fn check_unchanged(path: &std::path::Path, known: &DiskState) -> Result<(), EngineError> {
+    let now = fingerprint_at(path)?;
+    let unchanged = match (known, &now) {
+        (_, None) => true,
+        (DiskState::Present(known), Some(now)) => known == now,
+        (DiskState::Absent, Some(_)) => false,
+    };
+    if unchanged {
+        Ok(())
+    } else {
+        Err(EngineError::State(format!(
             "{} changed on disk after it was opened or last saved, so it was not overwritten. Save As keeps this version under another name; reopen the file to take the version on disk.",
             path.display()
-        ))),
-        _ => Ok(()),
+        )))
     }
 }
 
@@ -377,6 +399,13 @@ pub fn load_fingerprinted(path: &std::path::Path) -> Result<(Document, Fingerpri
 /// Saves `doc` to `path`, returning the fingerprint of what was written. An existing read-only
 /// file is never replaced, and a replacement keeps the permissions of the file it replaces.
 pub fn save(doc: &Document, path: &std::path::Path) -> Result<Fingerprint, EngineError> {
+    save_expecting(doc, path, None)
+}
+
+/// [`save`], which also refuses, leaving `path` as it is, when the file there is no longer in
+/// state `expected` (`None`: no check). The check runs again just before the rename, after the
+/// new file is written, so a change made during the write is caught too.
+pub fn save_expecting(doc: &Document, path: &std::path::Path, expected: Option<&DiskState>) -> Result<Fingerprint, EngineError> {
     let json = to_json(doc)?;
     // Saving through a symlink writes the file it points at and keeps the link: renaming over
     // the link itself would replace it with a regular file and leave its target unchanged.
@@ -398,12 +427,24 @@ pub fn save(doc: &Document, path: &std::path::Path) -> Result<Fingerprint, Engin
     let tmp_name = format!(".anicraft-save-{}.tmp", crate::vfs::random_suffix());
     let tmp = path.parent().map_or_else(|| std::path::PathBuf::from(&tmp_name), |dir| dir.join(&tmp_name));
     crate::vfs::write_new(&tmp, json)?;
-    let kept = existing.map_or(Ok(()), |perms| crate::vfs::set_permissions(&tmp, perms));
-    if let Err(e) = kept.and_then(|()| crate::vfs::rename(&tmp, path)) {
+    if let Err(e) = publish(&tmp, path, existing, expected) {
         let _ = crate::vfs::remove_file(&tmp);
-        return Err(e.into());
+        return Err(e);
     }
     Ok(fingerprint)
+}
+
+/// Puts the written `tmp` in place of `path`: keeps the replaced file's permissions, checks that
+/// `path` is still `expected`, then renames. Any error leaves `path` as it was.
+fn publish(tmp: &std::path::Path, path: &std::path::Path, existing: Option<std::fs::Permissions>, expected: Option<&DiskState>) -> Result<(), EngineError> {
+    if let Some(perms) = existing {
+        crate::vfs::set_permissions(tmp, perms)?;
+    }
+    if let Some(known) = expected {
+        check_unchanged(path, known)?;
+    }
+    crate::vfs::rename(tmp, path)?;
+    Ok(())
 }
 
 /// The file a save to `path` replaces: `path` itself, or the file its symlink chain points at
@@ -517,14 +558,18 @@ mod tests {
         assert_eq!(fingerprint_at(&path).unwrap(), Some(fingerprint.clone()));
         let (_, read) = load_fingerprinted(&path).unwrap();
         assert_eq!(read, fingerprint, "reading and writing agree on the bytes");
-        check_unchanged(&path, &fingerprint).unwrap();
+        let known = DiskState::Present(fingerprint);
+        check_unchanged(&path, &known).unwrap();
 
         std::fs::write(&path, "someone else's version").unwrap();
-        assert!(check_unchanged(&path, &fingerprint).is_err());
+        assert!(check_unchanged(&path, &known).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "someone else's version", "the newer file is untouched");
 
         std::fs::remove_file(&path).unwrap();
-        check_unchanged(&path, &fingerprint).expect("a deleted file is not a newer version");
+        check_unchanged(&path, &known).expect("a deleted file is not a newer version");
+        assert_eq!(disk_state_at(&path).unwrap(), DiskState::Absent);
+        std::fs::write(&path, "created by someone else").unwrap();
+        assert!(check_unchanged(&path, &DiskState::Absent).is_err(), "a file that appeared where there was none is refused");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
