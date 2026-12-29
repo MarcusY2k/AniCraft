@@ -1379,3 +1379,38 @@ fn a_faded_group_keeps_an_inherited_offset_on_each_member() {
         assert!((list.effective_alpha(item) - 0.7).abs() < 1e-4, "{}", list.effective_alpha(item));
     }
 }
+
+/// A raw piece of a drawing: a filled shape merged with its neighbours, at `alpha`.
+fn raw_piece(id: u64, x: f32, alpha: f32) -> Element {
+    let mut shape = Shape::filled(Path::rect(x, 0.0, 10.0, 10.0), Paint::Solid(Rgba::BLACK));
+    shape.merge = true;
+    Element { id: ElementId(id), name: String::new(), transform: Affine::IDENTITY, color: ColorEffect::Alpha(alpha), kind: ElementKind::Shape(shape) }
+}
+
+#[test]
+fn a_fade_run_does_not_continue_across_a_group() {
+    // Two raw pieces at half alpha, then a group holding two more at that alpha, then two after
+    // the group: a group's boundary ends the run, so each of the three pairs is a fade group of
+    // its own (a lone merged piece needs none: see `LayerCtx::next_fade` in eval.rs).
+    let mut d = Document::default();
+    let inner = vec![Arc::new(raw_piece(3, 20.0, 0.5)), Arc::new(raw_piece(4, 30.0, 0.5))];
+    let group = Element {
+        id: ElementId(2),
+        name: String::new(),
+        transform: Affine::IDENTITY,
+        color: ColorEffect::None,
+        kind: ElementKind::group(LayerId(2), inner),
+    };
+    push(layer0(&mut d), 0, raw_piece(1, 0.0, 0.5));
+    push(layer0(&mut d), 0, raw_piece(5, 10.0, 0.5));
+    push(layer0(&mut d), 0, group);
+    push(layer0(&mut d), 0, raw_piece(6, 40.0, 0.5));
+    push(layer0(&mut d), 0, raw_piece(7, 50.0, 0.5));
+    let list = evaluate(&d, 0);
+    let groups: Vec<Option<u32>> = list.items.iter().map(|i| i.group).collect();
+    assert_eq!(groups.len(), 6, "{groups:?}");
+    assert!(groups.iter().all(Option::is_some), "{groups:?}");
+    assert!(groups[0] == groups[1] && groups[2] == groups[3] && groups[4] == groups[5], "{groups:?}");
+    assert!(groups[0] != groups[2] && groups[2] != groups[4] && groups[0] != groups[4], "{groups:?}");
+    assert_eq!(list.groups.len(), 3, "{:?}", list.groups);
+}
