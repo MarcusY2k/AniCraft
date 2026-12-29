@@ -326,3 +326,26 @@ fn hostile_point_edits_embeds_and_change_events_never_panic() {
     }
 }
 
+
+/// An open path can hide the end of the string. When those glyphs reappear after a flip or a
+/// turn, the local minimum no longer describes the selection's upper left corner on stage.
+#[test]
+fn releasing_transformed_text_keeps_the_stage_origin_when_more_glyphs_fit() {
+    if !fonts() {
+        return;
+    }
+    for transform in ["modify.flip_h", "modify.rotate_ccw"] {
+        let (mut s, text, line) = text_and_line();
+        run(&mut s, "element.select", json!({"ids": [text.0, line.0]}));
+        run(&mut s, "text.attach_path", json!({"offset": 360}));
+        run(&mut s, transform, json!({}));
+        let (before, clipped) = text_of(&s, text);
+        let start = clipped.outline.bounds().transformed(&before);
+        run(&mut s, "text.release_path", json!({}));
+        let (after, whole) = text_of(&s, text);
+        assert!(whole.outline.bounds().width() > clipped.outline.bounds().width());
+        assert_eq!(&before.m[..4], &after.m[..4]);
+        let end = whole.outline.bounds().transformed(&after);
+        assert!((end.min.x - start.min.x).abs() < 1e-3 && (end.min.y - start.min.y).abs() < 1e-3, "{transform} moved {start:?} to {end:?}");
+    }
+}
