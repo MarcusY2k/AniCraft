@@ -151,6 +151,8 @@ fn a_document_saved_into_the_write_root_can_be_saved_again() {
     std::fs::write(&out, "someone else's version").unwrap();
     assert!(session.execute("file.save", &json!({})).is_err());
     assert_eq!(std::fs::read_to_string(&out).unwrap(), "someone else's version");
+}
+
 /// A sequence export asks before it replaces a frame, though the folder can't be listed from
 /// the read root (the write root only): by the frame's name, and only the frames it writes.
 #[test]
