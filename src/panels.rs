@@ -591,6 +591,7 @@ fn renderer_tag(app: &App) -> Option<String> {
         return None;
     }
     Some(match (app.stage_cache.gpu.state(), &app.stage_cache.drawn_by) {
+        (State::Off, _) if crate::gpu_stage::held_back(app.prefs.stage_renderer) => tr!("CPU (GPU held back after a session froze)").into(),
         (State::Starting, _) => tr!("GPU starting").into(),
         (State::Failed(_), _) => tr!("CPU (GPU unavailable)").into(),
         (State::Stopped { retry_at: Some(_), .. }, _) => tr!("CPU (GPU stopped; trying again soon)").into(),

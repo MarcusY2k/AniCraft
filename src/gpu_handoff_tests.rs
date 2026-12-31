@@ -129,7 +129,7 @@ fn participant() {
             }
         }
         "shot" | "shot-panic" | "shot-stall" | "shot-timeout" | "shot-closed" | "shot-success" | "shot-write-error" => {
-            begin(Some(root.join("logs")));
+            begin(Some(root.join("logs")), false);
             let options = crate::WindowOptions { shot: Some(root.join("library.png")), open: Some("library".into()), ..Default::default() };
             let ctx = egui::Context::default();
             let mut app = App::with_context(&ctx, Session::default(), options.shot.clone());
@@ -215,7 +215,7 @@ fn original(root: &Path, painter: bool) {
     launch(root, craft_nightly::launch_arguments(root, &[]));
     let session = crate::nightly_session::Session::begin(Some(root), "original", None).unwrap().unwrap();
     let health = std::sync::Arc::new(Mutex::new(Some(session)));
-    begin(Some(root.join("Logs")));
+    begin(Some(root.join("Logs")), false);
     trying(&Attempt { backend: WindowBackend::Dx12, low_power: false }, 1, 1);
     for _ in 0..STARTED_AFTER {
         frame();
@@ -285,7 +285,7 @@ fn replacement(root: &Path) {
     assert_eq!(options.files, [root.join("clean.anicraft")]);
     let health = crate::nightly_session::Session::begin(Some(root), "replacement", None).unwrap().unwrap();
     assert!(!health.previous_unclean());
-    let last = begin(Some(root.join("Logs")));
+    let last = begin(Some(root.join("Logs")), false);
     let os = crate::platform::OS;
     let plan = recovery_plan(failed, &crate::platform::window_attempts(os), crate::platform::window_backends(os), &last);
     assert_eq!(plan[0].backend, WindowBackend::OpenGl);

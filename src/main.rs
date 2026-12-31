@@ -283,6 +283,16 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
                 a.status_err(tr!(
                     "AniCraft Nightly could not record its session health in its profile. You can still edit, but an abnormal exit is not noticed."
                 ));
+            } else if options.shot.is_none() && gpu_stage::held_back(a.prefs.stage_renderer) {
+                // The status bar says so, since the stage is not drawn by the GPU this start (#1166).
+                a.status_err(tr!(
+                    "The stage is drawn on the CPU: the last session on the Metal window with the GPU stage did not end cleanly. Preferences are unchanged; ANICRAFT_STAGE_RENDERER=gpu uses the GPU stage."
+                ));
+            }
+            // A Metal window on an AMD card with the GPU stage is marked until the session ends
+            // cleanly; a screenshot run is never marked (#1166).
+            if options.shot.is_none() {
+                startup::track_session(cc.wgpu_render_state.as_ref(), gpu_stage::wanted(a.prefs.stage_renderer) == prefs::StageRenderer::Gpu && gpu_stage::AVAILABLE);
             }
             // macOS has no return path from run_native. A screenshot can also exit
             // here with a write error, so finish the profile before publishing it.
@@ -633,7 +643,7 @@ fn main() -> eframe::Result {
     // The window: the graphics asked for, then this platform's order down to OpenGL. A way that
     // fails or panics before the window is up falls through to the next; a start that died
     // inside a driver last time tries that way last (#207, `startup`).
-    let mut last = startup::begin(platform::log_dir());
+    let mut last = startup::begin(platform::log_dir(), shot.is_some());
     // Nightly's own health record (`src/nightly_session.rs`): no document names or diagnostics,
     // just whether the last session finished. Stable passes no root and touches nothing.
     let (nightly_record, health_warning) = match nightly_session::Session::begin_with_health(
@@ -665,7 +675,9 @@ fn main() -> eframe::Result {
             let attempts = if let Some(failed) = failed_backend {
                 startup::recovery_plan(failed, &platform_attempts, platform::window_backends(platform::OS), &last)
             } else {
-                startup::plan(forced, prefs::Prefs::load().window_backend, &platform_attempts, &last)
+                let planned = startup::plan(forced, prefs::Prefs::load().window_backend, &platform_attempts, &last);
+                // A safety start (#1166) tries OpenGL first; a way asked for on the command line still goes first.
+                if startup::safe_start() && forced.is_none() { startup::gl_first(planned) } else { planned }
             };
             for (n, attempt) in attempts.iter().enumerate() {
                 startup::trying(attempt, n + 1, attempts.len());
@@ -689,6 +701,8 @@ fn main() -> eframe::Result {
                             break;
                         }
                         startup::line("closed");
+                        // The window closed normally: a session that ran on Metal with the GPU stage ended cleanly (#1166).
+                        startup::disarm_session();
                         break 'attempts Ok(());
                     }
                 Ok(Err(e)) => e.to_string(),

@@ -15,6 +15,14 @@
   files together exceed 512 MB is refused instead. An import read ahead is applied only to the
   scene it was asked in, and is refused once that scene is gone or was made again. Open menus now close
   before the system file picker opens.
+* **A session that froze the computer on a Mac with an AMD card starts safer next time** (#1166,
+  mitigation; not yet confirmed on the reported Mac). While AniCraft runs on the Metal window with the
+  stage on the graphics card, a small marker in the `Logs` folder is held. A normal close removes
+  it. If the next start finds a marker that no session holds, the last session did not end cleanly:
+  for the next three starts AniCraft opens OpenGL first and draws the stage on the CPU, says so in
+  the status bar, and leaves Preferences as they are. `ANICRAFT_STAGE_RENDERER=gpu` and
+  `--renderer` / `ANICRAFT_RENDERER` still choose. Screenshot runs and other graphics setups are
+  unchanged. See *The whole computer froze while AniCraft was open* in the guide.
 
 ## 0.4.1 (2026-12-30)
 

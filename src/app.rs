@@ -5500,6 +5500,10 @@ impl eframe::App for App {
         // Every open document (ADR 0112): unsaved work nobody decided about is kept for the
         // next start.
         let clean = self.allow_close || self.shot.is_some();
+        // A window closing to open again after a lost surface is not a clean end (ADR 0092): its
+        // session keeps the graphics marker (#1166).
+        #[cfg(not(target_arch = "wasm32"))]
+        let reopening = self.reopen_after_surface_stall.is_some();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(files) = self.reopen_after_surface_stall.take() {
             crate::tabs::finish_graphics_checkpoints(self);
@@ -5518,6 +5522,12 @@ impl eframe::App for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::remote::finish(self);
+        // The session ended cleanly: its graphics marker goes (#1166). On macOS a quit ends in
+        // this hook, so this is where that marker is removed.
+        #[cfg(not(target_arch = "wasm32"))]
+        if clean && !reopening {
+            crate::startup::disarm_session();
+        }
         // Last, and once: macOS has no code path after `run_native`, so a clean quit is finished
         // here. Elsewhere `main`'s return path calls the same hook, which by then is a no-op.
         #[cfg(not(target_arch = "wasm32"))]
