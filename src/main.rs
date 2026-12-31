@@ -643,7 +643,7 @@ fn main() -> eframe::Result {
     // The window: the graphics asked for, then this platform's order down to OpenGL. A way that
     // fails or panics before the window is up falls through to the next; a start that died
     // inside a driver last time tries that way last (#207, `startup`).
-    let mut last = startup::begin(platform::log_dir(), shot.is_some());
+    let mut last = startup::begin(platform::log_dir(), options.shot.is_some());
     // Nightly's own health record (`src/nightly_session.rs`): no document names or diagnostics,
     // just whether the last session finished. Stable passes no root and touches nothing.
     let (nightly_record, health_warning) = match nightly_session::Session::begin_with_health(
