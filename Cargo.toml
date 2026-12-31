@@ -180,8 +180,8 @@ cpal = { git = "https://github.com/storytold/cpal", rev = "a75dc0d8110096ce65e92
 [target.'cfg(target_os = "macos")'.dependencies]
 fmv-macos-events = "=0.1.0"
 # The macOS option that makes ⌘Q a window close request, so the unsaved-work guard sees it
-# (`src/main.rs`, `run`). The same pinned winit the window already uses, no new crate.
-winit.workspace = true
+# (`src/main.rs`, `run`). Resolved to the pinned storytold fork by `[patch.crates-io]`, as eframe's is.
+winit = "0.30"
 # Waits for the answer of a file dialog shown as a sheet (`platform::start_file_dialog`).
 pollster.workspace = true
 
