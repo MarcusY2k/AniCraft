@@ -1605,6 +1605,10 @@ impl App {
         if p.ui_scale != self.prefs.ui_scale {
             p.commit_scale();
         }
+        if p.stage_renderer != self.prefs.stage_renderer {
+            // The session's freeze mark follows the stage it runs (#1166).
+            crate::startup::stage_changed(crate::gpu_stage::wanted(p.stage_renderer) == prefs::StageRenderer::Gpu && crate::gpu_stage::AVAILABLE);
+        }
         self.prefs = p;
         self.apply_prefs(ctx);
         self.save_prefs();

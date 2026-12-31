@@ -749,7 +749,11 @@ fn preferences(app: &mut App, ctx: &egui::Context) {
                             State::Stopped { why, retry_at: Some(_) } => Some(tr!("The graphics card stopped drawing the stage, so the CPU does for now; AniCraft tries the graphics card again soon. It said: {why}", why = why)),
                             State::Stopped { why, retry_at: None } => Some(tr!("The graphics card stopped drawing the stage, so the CPU does for the rest of this session. It said: {why}", why = why)),
                         };
-                        if crate::gpu_stage::wanted(p.stage_renderer) != p.stage_renderer {
+                        // A safety start (#1166) holds the GPU back for this start only: say so, rather
+                        // than the environment variable, which is named only when it is set.
+                        if crate::gpu_stage::held_back(p.stage_renderer) {
+                            form_note(ui, LW, text(Type::Caption, tr!("The stage is drawn on the CPU: the last session on the Metal window with the GPU stage did not end cleanly. Preferences are unchanged; ANICRAFT_STAGE_RENDERER=gpu uses the GPU stage.")));
+                        } else if crate::gpu_stage::env_choice().is_some_and(|choice| choice != p.stage_renderer) {
                             form_note(ui, LW, text(Type::Caption, tr!("ANICRAFT_STAGE_RENDERER is set, and it takes precedence over this choice.")));
                         }
                         if let Some(s) = status {

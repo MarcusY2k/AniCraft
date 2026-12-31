@@ -270,9 +270,14 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
                     a.request("file.open", serde_json::json!({ "path": path }));
                 }
             }
-            // The previous Nightly session did not finish, or this window cannot record its own:
-            // said once, in the status bar, as the recovery notes are.
-            if nightly.previous_unclean {
+            // The status bar says when the stage is not drawn by the GPU this start (#1166). It comes
+            // first: the status bar holds one line, and this notice is not left to the Nightly ones
+            // below. A Nightly notice that isn't shown stays for the next start (`notice_shown`).
+            if options.shot.is_none() && gpu_stage::held_back(a.prefs.stage_renderer) {
+                a.status_err(tr!(
+                    "The stage is drawn on the CPU: the last session on the Metal window with the GPU stage did not end cleanly. Preferences are unchanged; ANICRAFT_STAGE_RENDERER=gpu uses the GPU stage."
+                ));
+            } else if nightly.previous_unclean {
                 a.status_err(tr!("The previous AniCraft Nightly session did not finish normally. The start-up log in Preferences › About says what it did last; no report has been sent."));
                 // The status bar holds one line, and a document's own report below replaces this one
                 // before the first frame: only a start with nothing to add counts as having said it.
@@ -282,11 +287,6 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
             } else if nightly.health_warning {
                 a.status_err(tr!(
                     "AniCraft Nightly could not record its session health in its profile. You can still edit, but an abnormal exit is not noticed."
-                ));
-            } else if options.shot.is_none() && gpu_stage::held_back(a.prefs.stage_renderer) {
-                // The status bar says so, since the stage is not drawn by the GPU this start (#1166).
-                a.status_err(tr!(
-                    "The stage is drawn on the CPU: the last session on the Metal window with the GPU stage did not end cleanly. Preferences are unchanged; ANICRAFT_STAGE_RENDERER=gpu uses the GPU stage."
                 ));
             }
             // A Metal window on an AMD card with the GPU stage is marked until the session ends

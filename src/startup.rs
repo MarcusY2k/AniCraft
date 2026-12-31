@@ -265,8 +265,8 @@ const DIED_NAME: &str = "start-died";
 const FROZEN_NAME: &str = "graphics-frozen";
 /// The start of a session marker's file name (see [`track_session`]).
 const SESSION_PREFIX: &str = "graphics-session-";
-/// Entries of the log folder looked at for markers of earlier sessions, and the largest marker
-/// read (a marker holds one window way's name).
+/// Markers of earlier sessions looked at in the log folder, and the largest marker read (a marker
+/// holds one window way's name).
 const MAX_SCAN: usize = 64;
 const MAX_MARKER_BYTES: u64 = 512;
 
@@ -287,6 +287,8 @@ static REOPEN: Mutex<Option<Vec<PathBuf>>> = Mutex::new(None);
 static SAFE_START: AtomicBool = AtomicBool::new(false);
 /// This session's marker while it is armed, with the lock that keeps it in place.
 static SESSION: Mutex<Option<(PathBuf, std::fs::File)>> = Mutex::new(None);
+/// Whether the window the session runs on is risky (see [`risky_adapter`]), set as it opens.
+static WINDOW_RISKY: AtomicBool = AtomicBool::new(false);
 
 /// Opens the log in `dir` for this run (the previous run's becomes `anicraft.previous.log`) and
 /// returns the attempts to try last: the one an earlier session lost its graphics device in (for
@@ -444,39 +446,43 @@ fn write_marker(dir: &Path, label: &str) -> std::io::Result<(PathBuf, std::fs::F
     Ok((path, file))
 }
 
-/// Ends a marker: its lock goes with the file, and the file is removed.
+/// Ends a marker: the file is removed while its lock is still held, so a start never finds a
+/// marker unlocked that its session is just leaving (it would take it for a freeze). Windows won't
+/// remove a file that is open, so there the lock is released first and the removal tried again.
 fn remove_marker((path, file): (PathBuf, std::fs::File)) {
+    let removed = std::fs::remove_file(&path);
     drop(file);
-    let _ = std::fs::remove_file(path);
+    if removed.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
 }
 
 /// Takes the markers of sessions that did not end cleanly: a marker in `dir` that reads as a label
 /// and that no running session holds locked. The record that makes the next starts safe is
 /// written first and the markers go after it, so a crash in between leaves the markers for the
 /// next start to count again, never a freeze that nothing counts. Held markers and unreadable ones
-/// are left alone. At most [`MAX_SCAN`] entries are looked at.
+/// are left alone. Only marker files count against [`MAX_SCAN`], so other files in the folder
+/// can't hide a marker from the scan.
 fn take_stale_sessions(dir: &Path) {
-    let mut stale: Vec<(PathBuf, String)> = Vec::new();
+    let mut stale: Vec<((PathBuf, std::fs::File), String)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
-        for entry in entries.take(MAX_SCAN).flatten() {
-            if !entry.file_name().to_str().is_some_and(|name| name.starts_with(SESSION_PREFIX)) {
-                continue;
-            }
+        let markers =
+            entries.flatten().filter(|entry| entry.file_name().to_str().is_some_and(|name| name.starts_with(SESSION_PREFIX))).take(MAX_SCAN);
+        for entry in markers {
             let path = entry.path();
-            let Some(label) = std::fs::File::open(&path).ok().and_then(|probe| read_marker(&probe)) else { continue };
             let Ok(file) = std::fs::OpenOptions::new().read(true).write(true).open(&path) else { continue };
             // Held: a session is running on it (or the folder has no locks, so nothing is taken).
             if file.try_lock().is_err() {
                 continue;
             }
-            drop(file);
-            stale.push((path, label));
+            let Some(label) = read_marker(&file) else { continue };
+            stale.push(((path, file), label));
         }
     }
     let Some((_, label)) = stale.first() else { return };
     let _ = std::fs::write(dir.join(FROZEN_NAME), lost_record_text(label, LOST_STARTS));
-    for (path, _) in stale {
-        let _ = std::fs::remove_file(path);
+    for (marker, _) in stale {
+        remove_marker(marker);
     }
 }
 
@@ -515,17 +521,35 @@ pub fn risky_adapter(backend: eframe::wgpu::Backend, vendor: u32, name: &str) ->
     backend == eframe::wgpu::Backend::Metal && (vendor == 0x1002 || name.contains("amd") || name.contains("radeon"))
 }
 
+/// Whether a session is marked: on a risky window (see [`risky_adapter`]) with the GPU stage.
+pub fn marks_session(risky: bool, stage_on_gpu: bool) -> bool {
+    risky && stage_on_gpu
+}
+
 /// Called as the window opens (after [`log_adapter`]): the session is marked while it runs on a
 /// Metal window on an AMD adapter with the GPU stage (`stage_on_gpu`). Any other window clears
-/// the mark, so a reopened window that isn't risky doesn't leave one behind.
+/// the mark, so a reopened window that isn't risky doesn't leave one behind. The window's risk is
+/// kept for [`stage_changed`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn track_session(rs: Option<&eframe::egui_wgpu::RenderState>, stage_on_gpu: bool) {
     let risky = rs.is_some_and(|rs| {
         let info = rs.adapter.get_info();
         risky_adapter(info.backend, info.vendor, &info.name)
     });
+    WINDOW_RISKY.store(risky, Ordering::Relaxed);
+    mark_session(stage_on_gpu);
+}
+
+/// The stage renderer changed while the session runs (Preferences): the mark follows it, so a
+/// session that switches to the GPU stage is marked and one that switches back is not.
+pub fn stage_changed(stage_on_gpu: bool) {
+    mark_session(stage_on_gpu);
+}
+
+fn mark_session(stage_on_gpu: bool) {
+    let risky = WINDOW_RISKY.load(Ordering::Relaxed);
     match current() {
-        Some(label) if risky && stage_on_gpu => arm_session(&label),
+        Some(label) if marks_session(risky, stage_on_gpu) => arm_session(&label),
         _ => disarm_session(),
     }
 }
@@ -1233,6 +1257,16 @@ mod tests {
         assert!(!risky_adapter(Backend::Metal, 0x8086, "Intel UHD Graphics 630"));
         assert!(!risky_adapter(Backend::Vulkan, 0x1002, "AMD Radeon RX 6800"), "Vulkan is another way");
         assert!(!risky_adapter(Backend::Dx12, 0x1002, "AMD Radeon RX 6800"));
+    }
+
+    /// Switching the stage mid-session moves the mark with it: the GPU stage on a risky window
+    /// is marked, the CPU stage is not (so switching back clears it), and a window that isn't
+    /// risky is never marked.
+    #[test]
+    fn switching_the_stage_marks_and_unmarks_a_risky_session() {
+        assert!(!marks_session(true, false), "the CPU stage has nothing to freeze, so switching back unmarks");
+        assert!(marks_session(true, true), "the GPU stage on a risky window is marked");
+        assert!(!marks_session(false, true), "another window is not marked");
     }
 
     /// A marker's contents are read as one label on the first line; what isn't one (empty,

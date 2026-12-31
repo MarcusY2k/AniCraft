@@ -124,7 +124,7 @@ pub fn wanted(pref: StageRenderer) -> StageRenderer {
 }
 
 /// The renderer `ANICRAFT_STAGE_RENDERER` names, if it names one.
-fn env_choice() -> Option<StageRenderer> {
+pub fn env_choice() -> Option<StageRenderer> {
     match std::env::var("ANICRAFT_STAGE_RENDERER").ok().map(|v| v.to_ascii_lowercase()).as_deref() {
         Some("gpu") => Some(StageRenderer::Gpu),
         Some("cpu") => Some(StageRenderer::Cpu),
