@@ -125,9 +125,12 @@ tried the same way again. The reporter's workaround was OpenGL with the CPU stag
 * **The lock is the liveness test.** A lock ends with its process, however it ends, so a start
   that can lock a marker knows its session is over. A marker that is still held belongs to a
   running session (two instances never take each other's), and an unreadable or oversized marker is
-  ignored. A clean close (`App::on_exit` outside a stalled-surface reopen, and a normal return from
-  the window) removes the session's own marker. A session that ends in an error or a panic leaves
-  it, and counts as not clean.
+  ignored. An orderly exit removes the session's own marker: `App::on_exit` outside a stalled-surface
+  reopen, and a normal return from the window. Unsaved work does not keep it; the recovery record
+  decides that. A freeze, a crash or a kill never reaches the exit hook, so the marker stays. A panic
+  that unwinds through the window does not disarm either (`std::thread::panicking` is checked in
+  the hook), and a window that returns an error after it drew counts the failure in its own record
+  (`lost_mid_session`), not in the marker.
 * **A stale marker is a graphics loss for `LOST_STARTS` starts** (ADR 0092's record, its own
   file: `graphics-frozen`). While it counts, OpenGL goes first (unless `--renderer` asks for a way),
   and the stage is held back to the CPU. `ANICRAFT_STAGE_RENDERER=gpu` wins over the hold. The

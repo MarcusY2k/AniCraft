@@ -285,7 +285,6 @@ dependencies = [
  "wat",
  "web-sys",
  "web-time",
- "winit",
  "winreg",
  "winresource",
  "winsafe",

@@ -5526,10 +5526,12 @@ impl eframe::App for App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         crate::remote::finish(self);
-        // The session ended cleanly: its graphics marker goes (#1166). On macOS a quit ends in
-        // this hook, so this is where that marker is removed.
+        // Reaching this hook is an orderly end, whatever the unsaved work decided: the marker goes
+        // (#1166). A freeze, a crash or a kill never gets here, so it keeps the marker. A panic
+        // unwinding through the window does not disarm either (`panicking`). A reopen keeps it.
+        // On macOS a quit ends in this hook, so this is where that marker is removed.
         #[cfg(not(target_arch = "wasm32"))]
-        if clean && !reopening {
+        if !reopening && !std::thread::panicking() {
             crate::startup::disarm_session();
         }
         // Last, and once: macOS has no code path after `run_native`, so a clean quit is finished

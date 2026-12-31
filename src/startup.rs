@@ -18,9 +18,10 @@
 //! A freeze can also come after the window is up, with nothing for the marker above to see: the
 //! whole system stopped on a Metal window with the GPU stage on an AMD card (#1166). Such a
 //! session keeps a session marker ([`track_session`]) locked for as long as it runs and removes
-//! it when it ends cleanly. A later start that finds a marker it can lock knows that session
-//! ended without a clean exit: for [`LOST_STARTS`] starts it opens OpenGL first, with the CPU
-//! stage, unless the command line or `ANICRAFT_STAGE_RENDERER=gpu` asks otherwise.
+//! it at its exit hook (`App::on_exit`), which only a window that ends in order reaches. A later
+//! start that finds a marker it can lock knows that session ended without a clean exit: for
+//! [`LOST_STARTS`] starts it opens OpenGL first, with the CPU stage, unless the command line or
+//! `ANICRAFT_STAGE_RENDERER=gpu` asks otherwise.
 
 use crate::prefs::WindowBackend;
 use std::io::{Read, Write};
@@ -426,7 +427,8 @@ pub fn lost_mid_session() {
 // A marker is a file in the log folder that the session holds locked while it runs. A lock ends
 // with its process, however the process ends (a freeze that is force-quit, a crash, a reboot), so
 // a start that can lock a marker knows its session is over; a marker that is still held belongs
-// to a session running now, and is left alone. A session that ended cleanly removes its marker.
+// to a session running now, and is left alone. A session whose exit hook runs removes its marker;
+// a freeze, a crash or a kill never reaches that hook, so its marker stays.
 
 /// The label in a marker's contents: its first line, trimmed, 200 characters at most. Empty,
 /// oversized or unreadable contents have none, so such a marker is ignored.
@@ -542,7 +544,7 @@ fn take_stale_sessions(dir: &Path) -> Option<String> {
             if file.try_lock().is_err() {
                 continue;
             }
-            // A session that ended cleanly removes its marker while it holds the lock, so a marker
+            // A session that exits in order removes its marker while it holds the lock, so a marker
             // that is gone once the lock is ours was ended, not frozen.
             if !path.exists() {
                 continue;
@@ -578,13 +580,14 @@ fn arm_session(label: &str) {
     }
 }
 
-/// The session ended cleanly (saved and closed, not a window reopening after a lost surface):
-/// its marker goes, so the next start is not held back (#1166).
+/// The session exited in order (its exit hook ran, not a window reopening after a lost surface):
+/// its marker goes, so the next start is not held back (#1166). Unsaved work is not a reason to
+/// keep it: the recovery record decides that.
 pub fn disarm_session() {
     let marker = SESSION.lock().ok().and_then(|mut g| g.take());
     if let Some(marker) = marker {
         remove_marker(marker);
-        line("the session ended cleanly: its graphics marker is removed"); // i18n-exempt: log text
+        line("the session exited in order: its graphics marker is removed"); // i18n-exempt: log text
     }
 }
 

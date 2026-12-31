@@ -179,9 +179,6 @@ cpal = { git = "https://github.com/storytold/cpal", rev = "a75dc0d8110096ce65e92
 # objc2 / objc2-app-kit / objc2-foundation are the versions wgpu already brings on macOS.
 [target.'cfg(target_os = "macos")'.dependencies]
 fmv-macos-events = "=0.1.0"
-# The macOS option that makes ⌘Q a window close request, so the unsaved-work guard sees it
-# (`src/main.rs`, `run`). Resolved to the pinned storytold fork by `[patch.crates-io]`, as eframe's is.
-winit = { version = "0.30", default-features = false }
 # Waits for the answer of a file dialog shown as a sheet (`platform::start_file_dialog`).
 pollster.workspace = true
 

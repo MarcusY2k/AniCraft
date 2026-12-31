@@ -241,14 +241,9 @@ impl Nightly {
 fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reopening: bool, nightly: Nightly) -> eframe::Result {
     let native = attempt.options(eframe::NativeOptions {
         viewport: platform::viewport(egui::ViewportBuilder::default().with_title(platform::name()).with_inner_size([1600.0, 940.0]).with_min_inner_size([960.0, 600.0])),
-        // macOS: ⌘Q (and the Dock's and logout's quit) arrive as a window close request, so the
-        // unsaved-work guard asks about changes and an accepted quit ends as a clean close (#1166).
-        // Without this AppKit terminates at once, past the guard and the session's marker.
-        #[cfg(target_os = "macos")]
-        event_loop_builder: Some(Box::new(|builder| {
-            use winit::platform::macos::EventLoopBuilderExtMacOS;
-            builder.with_close_requested_on_terminate(true);
-        })),
+        // No winit option here: `with_close_requested_on_terminate` sends a close request to every
+        // window, the floating panels included, so Cmd-Q closed them and cancelling lost them. A quit
+        // now ends in its exit hook (`App::on_exit`), which removes the graphics marker (#1166).
         ..Default::default()
     });
     // The embedded interface font joins the text library before anything lays text out:
@@ -721,7 +716,8 @@ fn main() -> eframe::Result {
                             break;
                         }
                         startup::line("closed");
-                        // The window closed normally: a session that ran on Metal with the GPU stage ended cleanly (#1166).
+                        // The window closed normally: a session that ran on Metal with the GPU stage
+                        // exited in order (#1166).
                         startup::disarm_session();
                         break 'attempts Ok(());
                     }
