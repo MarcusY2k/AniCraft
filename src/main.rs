@@ -241,6 +241,14 @@ impl Nightly {
 fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reopening: bool, nightly: Nightly) -> eframe::Result {
     let native = attempt.options(eframe::NativeOptions {
         viewport: platform::viewport(egui::ViewportBuilder::default().with_title(platform::name()).with_inner_size([1600.0, 940.0]).with_min_inner_size([960.0, 600.0])),
+        // macOS: ⌘Q (and the Dock's and logout's quit) arrive as a window close request, so the
+        // unsaved-work guard asks about changes and an accepted quit ends as a clean close (#1166).
+        // Without this AppKit terminates at once, past the guard and the session's marker.
+        #[cfg(target_os = "macos")]
+        event_loop_builder: Some(Box::new(|builder| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            builder.with_close_requested_on_terminate(true);
+        })),
         ..Default::default()
     });
     // The embedded interface font joins the text library before anything lays text out:
@@ -297,9 +305,19 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
             // notices below come after it; a Nightly notice that isn't shown stays for the next
             // start (`notice_shown`).
             if options.shot.is_none() && gpu_stage::held_back(a.prefs.stage_renderer) {
-                a.status_err(tr!(
+                let hold = tr!(
                     "The stage is drawn on the CPU: the last session on the Metal window with the GPU stage did not end cleanly. Preferences are unchanged; ANICRAFT_STAGE_RENDERER=gpu uses the GPU stage."
-                ));
+                );
+                // The health warning is not kept for the next start, so it shares the line with the
+                // safety notice rather than being replaced by it.
+                if nightly.health_warning {
+                    let health = tr!(
+                        "AniCraft Nightly could not record its session health in its profile. You can still edit, but an abnormal exit is not noticed."
+                    );
+                    a.status_err(format!("{hold} {health}"));
+                } else {
+                    a.status_err(hold);
+                }
             } else if nightly.previous_unclean {
                 a.status_err(tr!("The previous AniCraft Nightly session did not finish normally. The start-up log in Preferences › About says what it did last; no report has been sent."));
                 // The status bar holds one line, and a document's own report below replaces this one

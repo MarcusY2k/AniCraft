@@ -269,6 +269,8 @@ const DIED_NAME: &str = "start-died";
 /// The record a session that froze with the GPU stage leaves (#1166): the window way it ran on
 /// and the starts it counts for, as [`LOST_NAME`] keeps them.
 const FROZEN_NAME: &str = "graphics-frozen";
+/// The lock file that orders the stale-session scan across starts that overlap (see [`begin`]).
+const RECOVERY_LOCK_NAME: &str = "recovery.lock";
 /// The start of a session marker's file name (see [`track_session`]).
 const SESSION_PREFIX: &str = "graphics-session-";
 /// Markers of earlier sessions looked at in the log folder, and the largest marker read (a marker
@@ -318,11 +320,13 @@ pub fn begin(dir: Option<PathBuf>, screenshot: bool) -> Vec<String> {
     // A session that froze with the GPU stage and did not end cleanly is a graphics loss that
     // this start counts for (#1166): its record is written, then used below. If the record
     // cannot be written, this start counts the session itself and its markers stay.
-    let unrecorded = if screenshot { None } else { take_stale_sessions(&dir) };
+    // The scan for stale sessions and this start's turn of their record run under the folder's
+    // recovery lock: an overlapping start waits, then reads the record the first one wrote.
     let frozen = if screenshot {
         None
     } else {
-        match unrecorded {
+        let _recovery = lock_recovery(&dir);
+        match take_stale_sessions(&dir) {
             Some(label) => Some((label, LOST_STARTS)),
             None => use_record(&dir, FROZEN_NAME),
         }
@@ -359,13 +363,22 @@ pub fn begin(dir: Option<PathBuf>, screenshot: bool) -> Vec<String> {
     lost.map(|(l, _)| l).into_iter().chain(frozen.map(|(l, _)| l)).chain(died_last).collect()
 }
 
+/// Holds the folder's recovery lock (a lock file of its own, so no marker is involved) until the
+/// returned file is dropped. `None` when the lock can't be taken (no file locks here): the scan
+/// then runs unordered, as before.
+fn lock_recovery(dir: &Path) -> Option<std::fs::File> {
+    let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join(RECOVERY_LOCK_NAME)).ok()?;
+    file.lock().ok().map(|()| file)
+}
+
 /// This start uses up one of the starts a record counts for (`name` in the log folder), and
-/// returns the record as it was: its label and the starts it counted, this one included.
+/// returns the record as it was: its label and the starts it counted, this one included. The
+/// count goes down durably ([`write_durable`]); if that write fails the old count stays.
 fn use_record(dir: &Path, name: &str) -> Option<(String, u32)> {
     let record = std::fs::read_to_string(dir.join(name)).ok().and_then(|t| lost_record(&t));
     match &record {
         Some((label, left)) if *left > 1 => {
-            let _ = std::fs::write(dir.join(name), lost_record_text(label, left - 1));
+            let _ = write_durable(dir, name, &lost_record_text(label, left - 1));
         }
         _ => {
             let _ = std::fs::remove_file(dir.join(name));
@@ -461,19 +474,39 @@ fn write_marker(dir: &Path, label: &str) -> std::io::Result<(PathBuf, std::fs::F
         let _ = std::fs::remove_file(&path);
         return Err(error);
     }
-    sync_dir(dir);
+    // A failure here does not stop the marker: the file itself is already synced.
+    let _ = sync_dir(dir);
     Ok((path, file))
 }
 
 /// Makes the folder's entries durable where the OS can sync a folder (Unix; Windows has no way to
-/// open one). A failure here does not stop the marker: the file itself is already synced.
-fn sync_dir(dir: &Path) {
+/// open one, so there this is a no-op).
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
     #[cfg(unix)]
     {
-        let _ = std::fs::File::open(dir).and_then(|folder| folder.sync_all());
+        std::fs::File::open(dir)?.sync_all()
     }
     #[cfg(not(unix))]
-    let _ = dir;
+    {
+        let _ = dir;
+        Ok(())
+    }
+}
+
+/// Replaces the record `name` in `dir` so that it survives a power loss (#1166): the new text is
+/// synced to a temporary file, renamed over the record, and the folder is synced for the rename.
+/// A failure leaves the old record in place.
+fn write_durable(dir: &Path, name: &str, text: &str) -> std::io::Result<()> {
+    let temp = dir.join(format!("{name}.tmp"));
+    let written = std::fs::File::create(&temp).and_then(|mut file| {
+        file.write_all(text.as_bytes())?;
+        file.sync_all()
+    });
+    if let Err(error) = written.and_then(|()| std::fs::rename(&temp, dir.join(name))) {
+        let _ = std::fs::remove_file(&temp);
+        return Err(error);
+    }
+    sync_dir(dir)
 }
 
 /// Ends a marker: the file is removed while its lock is still held, so a start never finds a
@@ -489,13 +522,14 @@ fn remove_marker((path, file): (PathBuf, std::fs::File)) {
 
 /// Takes the markers of sessions that did not end cleanly: a marker in `dir` that reads as a label
 /// and that no running session holds locked. The record that makes the next starts safe is
-/// written first and the markers go after it, so a crash in between leaves the markers for the
-/// next start to count again, never a freeze that nothing counts. Held markers and unreadable ones
-/// are left alone. Only marker files count against [`MAX_SCAN`], so other files in the folder
-/// can't hide a marker from the scan.
+/// written first, durably (synced, see [`write_durable`]), and the markers go after it, so a crash
+/// or power loss in between leaves the markers for the next start to count again, never a freeze
+/// that nothing counts. Held markers and unreadable ones are left alone. Only marker files count
+/// against [`MAX_SCAN`], so other files in the folder can't hide a marker from the scan.
 ///
 /// Returns the label when the record could not be written: the markers then stay, unlocked, for
-/// the next start to count, and this start counts the session itself. `None` otherwise.
+/// the next start to count, and this start counts the session itself. `None` otherwise. Callers
+/// hold the recovery lock ([`lock_recovery`]) around this and the record's turn after it.
 fn take_stale_sessions(dir: &Path) -> Option<String> {
     let mut stale: Vec<((PathBuf, std::fs::File), String)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
@@ -518,7 +552,7 @@ fn take_stale_sessions(dir: &Path) -> Option<String> {
         }
     }
     let label = stale.first().map(|(_, label)| label.clone())?;
-    if std::fs::write(dir.join(FROZEN_NAME), lost_record_text(&label, LOST_STARTS)).is_err() {
+    if write_durable(dir, FROZEN_NAME, &lost_record_text(&label, LOST_STARTS)).is_err() {
         return Some(label);
     }
     for (marker, _) in stale {
@@ -1413,6 +1447,20 @@ mod tests {
         std::fs::create_dir(dir.join(FROZEN_NAME)).unwrap();
         assert_eq!(take_stale_sessions(&dir), Some("wgpu (automatic)".into()));
         assert!(path.is_file(), "the marker stays for the next start");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1166: a start that uses up one of a record's starts writes the lower count in place of
+    /// the old one, through the temporary copy, which is renamed away.
+    #[test]
+    fn a_record_counts_down_through_a_durable_replacement() {
+        let dir = marker_folder("record-count");
+        std::fs::write(dir.join(FROZEN_NAME), lost_record_text("wgpu (automatic)", LOST_STARTS)).unwrap();
+        let used = use_record(&dir, FROZEN_NAME);
+        assert_eq!(used, Some(("wgpu (automatic)".into(), LOST_STARTS)), "this start counts for the record as it was");
+        let left = lost_record(&std::fs::read_to_string(dir.join(FROZEN_NAME)).unwrap()).map(|(_, left)| left);
+        assert!(left.is_some_and(|left| left < LOST_STARTS), "the record counts down");
+        assert!(!dir.join(format!("{FROZEN_NAME}.tmp")).exists(), "the temporary copy is renamed away");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

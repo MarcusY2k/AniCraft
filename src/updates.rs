@@ -272,10 +272,15 @@ impl Updates {
     }
     /// Start the prepared helper only after the app's normal exit path has accepted closing.
     pub fn finish(&mut self) {
-        if let Some(restart) = self.restart.take()
-            && let Err(error) = restart.start()
-        {
-            eprintln!("Couldn't restart after updating: {error}");
+        if let Some(restart) = self.restart.take() {
+            // The update was installed with nothing unsaved (`safe_to_install`) and the close it
+            // asked for is accepted as a clean end: the session's graphics marker goes before the
+            // helper starts, so the restart is not counted as a freeze (#1166).
+            #[cfg(not(target_arch = "wasm32"))]
+            crate::startup::disarm_session();
+            if let Err(error) = restart.start() {
+                eprintln!("Couldn't restart after updating: {error}");
+            }
         }
     }
 }
