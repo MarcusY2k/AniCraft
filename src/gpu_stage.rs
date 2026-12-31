@@ -749,6 +749,13 @@ mod tests {
         assert_eq!(choose(Cpu, None, true), Cpu);
     }
 
+    /// #1166: a CPU preference is never held back, whatever kind of start this is: the hold only
+    /// moves a GPU preference to the CPU.
+    #[test]
+    fn a_cpu_choice_is_never_held_back() {
+        assert!(!held_back(StageRenderer::Cpu));
+    }
+
     /// ADR 0105 (#264, #309): stage work on the window's device is submitted while the app's
     /// frame runs, and waits (asking for a frame) while the window may be reconfiguring its
     /// surface: between frames, and while a window of its own is drawn inside the frame.

@@ -1466,4 +1466,43 @@ mod tests {
         assert!(!dir.join(format!("{FROZEN_NAME}.tmp")).exists(), "the temporary copy is renamed away");
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// #1166: the session's marker follows the stage it runs. A risky window on the GPU stage is
+    /// marked while the session runs, switching the stage back unmarks it, a window that isn't
+    /// risky is never marked, and a session that exits in order takes its marker. A marker that
+    /// can't be made is logged, and the session runs without one.
+    #[test]
+    fn the_session_marker_follows_the_stage_and_ends_with_the_session() {
+        let _serial = BEGIN_TESTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dir = marker_folder("session-follows-stage");
+        assert!(begin(Some(dir.clone()), false).is_empty());
+        trying(&Attempt { backend: Metal, low_power: true }, 1, 1);
+        let session_markers =
+            || std::fs::read_dir(&dir).unwrap().flatten().filter(|entry| entry.file_name().to_string_lossy().starts_with(SESSION_PREFIX)).count();
+        WINDOW_RISKY.store(true, Ordering::Relaxed);
+        stage_changed(true);
+        assert_eq!(session_markers(), 1, "a risky window on the GPU stage is marked");
+        stage_changed(false);
+        assert_eq!(session_markers(), 0, "the CPU stage has nothing to freeze: switching back unmarks");
+        stage_changed(true);
+        disarm_session();
+        assert_eq!(session_markers(), 0, "a session that exits in order takes its marker");
+        track_session(None, true);
+        assert_eq!(session_markers(), 0, "a window that is not risky is not marked");
+        // The log folder is gone: the marker can't be made, and the session says so.
+        WINDOW_RISKY.store(true, Ordering::Relaxed);
+        {
+            let mut guard = LOG.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(log) = guard.as_mut() {
+                log.dir = dir.join("gone");
+            }
+        }
+        stage_changed(true);
+        assert_eq!(session_markers(), 0, "no marker was made");
+        if let Ok(mut g) = LOG.lock() {
+            *g = None;
+        }
+        WINDOW_RISKY.store(false, Ordering::Relaxed);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
