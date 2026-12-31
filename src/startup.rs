@@ -428,7 +428,7 @@ pub fn marker_label(text: &str) -> Option<String> {
 /// The label a marker file holds, reading at most [`MAX_MARKER_BYTES`] of it.
 fn read_marker(file: &std::fs::File) -> Option<String> {
     let mut text = String::new();
-    (&*file).take(MAX_MARKER_BYTES + 1).read_to_string(&mut text).ok()?;
+    file.take(MAX_MARKER_BYTES + 1).read_to_string(&mut text).ok()?;
     marker_label(&text)
 }
 
