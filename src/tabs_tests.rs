@@ -402,6 +402,21 @@ fn a_clean_quit_closes_once_without_a_save_question() {
     assert!(!out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::Close));
 }
 
+/// #1166: a window close of saved work is accepted without a question, and recorded as accepted:
+/// the session's clean end must not depend on `run_native` returning (macOS does not return).
+#[test]
+fn a_native_close_of_saved_work_is_accepted_and_recorded() {
+    let (ctx, mut app) = app();
+    app.s.mark_saved();
+    settle(&ctx, &mut app);
+    app.shot = None;
+    let mut pass = input(Modifiers::NONE, vec![]);
+    pass.viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    let out = frame(&ctx, &mut app, pass);
+    assert!(app.allow_close && !app.tabs.asking(), "nothing holds the close back");
+    assert!(!out.viewport_output[&egui::ViewportId::ROOT].commands.contains(&egui::ViewportCommand::CancelClose));
+}
+
 #[test]
 fn quit_discard_covers_only_the_document_versions_in_the_question() {
     for other_tab in [false, true] {

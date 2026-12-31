@@ -270,25 +270,6 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
                     a.request("file.open", serde_json::json!({ "path": path }));
                 }
             }
-            // The status bar says when the stage is not drawn by the GPU this start (#1166). It comes
-            // first: the status bar holds one line, and this notice is not left to the Nightly ones
-            // below. A Nightly notice that isn't shown stays for the next start (`notice_shown`).
-            if options.shot.is_none() && gpu_stage::held_back(a.prefs.stage_renderer) {
-                a.status_err(tr!(
-                    "The stage is drawn on the CPU: the last session on the Metal window with the GPU stage did not end cleanly. Preferences are unchanged; ANICRAFT_STAGE_RENDERER=gpu uses the GPU stage."
-                ));
-            } else if nightly.previous_unclean {
-                a.status_err(tr!("The previous AniCraft Nightly session did not finish normally. The start-up log in Preferences › About says what it did last; no report has been sent."));
-                // The status bar holds one line, and a document's own report below replaces this one
-                // before the first frame: only a start with nothing to add counts as having said it.
-                if matches!(report, Opened::Quiet) {
-                    nightly.notice_shown.store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-            } else if nightly.health_warning {
-                a.status_err(tr!(
-                    "AniCraft Nightly could not record its session health in its profile. You can still edit, but an abnormal exit is not noticed."
-                ));
-            }
             // A Metal window on an AMD card with the GPU stage is marked until the session ends
             // cleanly; a screenshot run is never marked (#1166).
             if options.shot.is_none() {
@@ -309,6 +290,27 @@ fn run(attempt: startup::Attempt, files: &[PathBuf], options: WindowOptions, reo
             // No document to open: the start screen, unless it was switched off (ADR 0059).
             if starting_fresh && a.prefs.start_screen {
                 start::open(&mut a);
+            }
+            // The status bar says when the stage is not drawn by the GPU this start (#1166). It is
+            // set after the start screen, which also reports in the status bar and would otherwise
+            // replace it before the first frame. The status bar holds one line, so the Nightly
+            // notices below come after it; a Nightly notice that isn't shown stays for the next
+            // start (`notice_shown`).
+            if options.shot.is_none() && gpu_stage::held_back(a.prefs.stage_renderer) {
+                a.status_err(tr!(
+                    "The stage is drawn on the CPU: the last session on the Metal window with the GPU stage did not end cleanly. Preferences are unchanged; ANICRAFT_STAGE_RENDERER=gpu uses the GPU stage."
+                ));
+            } else if nightly.previous_unclean {
+                a.status_err(tr!("The previous AniCraft Nightly session did not finish normally. The start-up log in Preferences › About says what it did last; no report has been sent."));
+                // The status bar holds one line, and a document's own report below replaces this one
+                // before the first frame: only a start with nothing to add counts as having said it.
+                if matches!(report, Opened::Quiet) {
+                    nightly.notice_shown.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+            } else if nightly.health_warning {
+                a.status_err(tr!(
+                    "AniCraft Nightly could not record its session health in its profile. You can still edit, but an abnormal exit is not noticed."
+                ));
             }
             a.preview_look(&cc.egui_ctx, look.theme, look.theme_file.as_deref(), look.scale_percent.map(|pct| pct / 100.0));
             // `--control`: an assistant can edit this window live (ADR 0104).
@@ -677,7 +679,7 @@ fn main() -> eframe::Result {
             } else {
                 let planned = startup::plan(forced, prefs::Prefs::load().window_backend, &platform_attempts, &last);
                 // A safety start (#1166) tries OpenGL first; a way asked for on the command line still goes first.
-                if startup::safe_start() && forced.is_none() { startup::gl_first(planned) } else { planned }
+                if startup::safe_start() && forced.is_none() { startup::gl_first(planned, &last) } else { planned }
             };
             for (n, attempt) in attempts.iter().enumerate() {
                 startup::trying(attempt, n + 1, attempts.len());

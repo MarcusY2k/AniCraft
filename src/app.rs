@@ -5865,7 +5865,12 @@ impl App {
         // A native close on a clean document can become a guarded close after this pass's edits.
         if native_close && !close_guarded && !self.allow_close {
             crate::ink::flush(self);
-            self.guard_native_close(&ctx);
+            // Nothing holds the close back: it is accepted, and recorded as such so the session
+            // ends cleanly without relying on `run_native` returning (macOS does not). This is the
+            // last check of the frame, so a document made dirty earlier in it is still guarded.
+            if !self.guard_native_close(&ctx) {
+                self.allow_close = true;
+            }
         }
         if self.tabs.quitting() {
             // Take the dirty-tab snapshot only after the pass's document edits.

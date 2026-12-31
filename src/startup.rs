@@ -110,7 +110,13 @@ pub fn plan(forced: Option<WindowBackend>, chosen: WindowBackend, platform: &[(W
 
 /// On a safety start (#1166) OpenGL goes first: the way that froze the system is not tried
 /// before it. The command line is not reordered (`main` only calls this without `--renderer`).
-pub fn gl_first(mut attempts: Vec<Attempt>) -> Vec<Attempt> {
+/// When OpenGL is in `last` it killed a start, so it stays where [`plan`] put it: moving it to the
+/// front would repeat the fatal attempt on every safety start.
+pub fn gl_first(mut attempts: Vec<Attempt>, last: &[String]) -> Vec<Attempt> {
+    let opengl = Attempt { backend: WindowBackend::OpenGl, low_power: false }.label();
+    if last.contains(&opengl) {
+        return attempts;
+    }
     if let Some(i) = attempts.iter().position(|a| a.backend == WindowBackend::OpenGl) {
         let gl = attempts.remove(i);
         attempts.insert(0, gl);
@@ -310,11 +316,17 @@ pub fn begin(dir: Option<PathBuf>, screenshot: bool) -> Vec<String> {
     let _ = std::fs::create_dir_all(&dir);
     let died_in = std::fs::read_to_string(dir.join(MARKER_NAME)).ok().map(|s| s.trim().chars().take(200).collect::<String>()).filter(|s| !s.is_empty());
     // A session that froze with the GPU stage and did not end cleanly is a graphics loss that
-    // this start counts for (#1166): its record is written, then used below.
-    if !screenshot {
-        take_stale_sessions(&dir);
-    }
-    let frozen = if screenshot { None } else { use_record(&dir, FROZEN_NAME) };
+    // this start counts for (#1166): its record is written, then used below. If the record
+    // cannot be written, this start counts the session itself and its markers stay.
+    let unrecorded = if screenshot { None } else { take_stale_sessions(&dir) };
+    let frozen = if screenshot {
+        None
+    } else {
+        match unrecorded {
+            Some(label) => Some((label, LOST_STARTS)),
+            None => use_record(&dir, FROZEN_NAME),
+        }
+    };
     SAFE_START.store(frozen.is_some(), Ordering::Relaxed);
     // This start uses up one of the record's starts.
     let lost = use_record(&dir, LOST_NAME);
@@ -334,7 +346,7 @@ pub fn begin(dir: Option<PathBuf>, screenshot: bool) -> Vec<String> {
         line(&format!("a session lost its graphics device with {l}: trying it late ({left} more start(s) counting this one)"));
     }
     if let Some((l, left)) = &frozen {
-        line(&format!("a session on {l} with the GPU stage did not end cleanly and may have frozen the system: this start opens OpenGL first with the CPU stage ({left} start(s) counting this one)"));
+        line(&format!("a session on {l} with the GPU stage did not end cleanly and may have frozen the system: this start opens OpenGL first with the CPU stage unless --renderer or ANICRAFT_STAGE_RENDERER=gpu asks otherwise ({left} start(s) counting this one)"));
     }
     for d in died.iter().filter(|d| died_last.contains(&d.label)) {
         let (label, starts) = (&d.label, d.left + 1);
@@ -438,12 +450,30 @@ fn write_marker(dir: &Path, label: &str) -> std::io::Result<(PathBuf, std::fs::F
         let mut writer = &file;
         writer.write_all(label.as_bytes()).and_then(|()| writer.flush())
     };
-    if let Err(error) = written {
+    // The label and the new entry must be on the disk before the GPU stage can draw: a power loss
+    // after a freeze would otherwise leave no marker, or an empty one, for the next start (#1166).
+    // `sync_all` is fsync: on macOS it does not force the drive's own cache (F_FULLFSYNC), which
+    // would need `unsafe` or a libc call the workspace does not allow; the marker still reaches the
+    // OS's storage layer, which is what a freeze (not a power cut) needs.
+    let synced = written.and_then(|()| file.sync_all());
+    if let Err(error) = synced {
         drop(file);
         let _ = std::fs::remove_file(&path);
         return Err(error);
     }
+    sync_dir(dir);
     Ok((path, file))
+}
+
+/// Makes the folder's entries durable where the OS can sync a folder (Unix; Windows has no way to
+/// open one). A failure here does not stop the marker: the file itself is already synced.
+fn sync_dir(dir: &Path) {
+    #[cfg(unix)]
+    {
+        let _ = std::fs::File::open(dir).and_then(|folder| folder.sync_all());
+    }
+    #[cfg(not(unix))]
+    let _ = dir;
 }
 
 /// Ends a marker: the file is removed while its lock is still held, so a start never finds a
@@ -463,7 +493,10 @@ fn remove_marker((path, file): (PathBuf, std::fs::File)) {
 /// next start to count again, never a freeze that nothing counts. Held markers and unreadable ones
 /// are left alone. Only marker files count against [`MAX_SCAN`], so other files in the folder
 /// can't hide a marker from the scan.
-fn take_stale_sessions(dir: &Path) {
+///
+/// Returns the label when the record could not be written: the markers then stay, unlocked, for
+/// the next start to count, and this start counts the session itself. `None` otherwise.
+fn take_stale_sessions(dir: &Path) -> Option<String> {
     let mut stale: Vec<((PathBuf, std::fs::File), String)> = Vec::new();
     if let Ok(entries) = std::fs::read_dir(dir) {
         let markers =
@@ -475,15 +508,23 @@ fn take_stale_sessions(dir: &Path) {
             if file.try_lock().is_err() {
                 continue;
             }
+            // A session that ended cleanly removes its marker while it holds the lock, so a marker
+            // that is gone once the lock is ours was ended, not frozen.
+            if !path.exists() {
+                continue;
+            }
             let Some(label) = read_marker(&file) else { continue };
             stale.push(((path, file), label));
         }
     }
-    let Some((_, label)) = stale.first() else { return };
-    let _ = std::fs::write(dir.join(FROZEN_NAME), lost_record_text(label, LOST_STARTS));
+    let label = stale.first().map(|(_, label)| label.clone())?;
+    if std::fs::write(dir.join(FROZEN_NAME), lost_record_text(&label, LOST_STARTS)).is_err() {
+        return Some(label);
+    }
     for (marker, _) in stale {
         remove_marker(marker);
     }
+    None
 }
 
 /// Marks this session as one on a Metal window with the GPU stage, until [`disarm_session`].
@@ -1356,6 +1397,22 @@ mod tests {
     fn a_safety_start_tries_opengl_first() {
         let planned = plan(None, Auto, WINDOWS, &["wgpu (automatic)".into()]);
         assert_eq!(labels(&planned), ["wgpu DirectX 12, low-power GPU", "OpenGL", "wgpu (automatic)"]);
-        assert_eq!(labels(&gl_first(planned)), ["OpenGL", "wgpu DirectX 12, low-power GPU", "wgpu (automatic)"]);
+        assert_eq!(labels(&gl_first(planned.clone(), &[])), ["OpenGL", "wgpu DirectX 12, low-power GPU", "wgpu (automatic)"]);
+        // OpenGL killed a start before: it stays last, and the other ways keep their order.
+        assert_eq!(labels(&gl_first(planned.clone(), &["OpenGL".into()])), labels(&planned));
+    }
+
+    /// #1166: a record that cannot be written keeps the markers for the next start to count, and
+    /// this start counts the session itself.
+    #[test]
+    fn a_frozen_record_that_cannot_be_written_keeps_the_markers() {
+        let dir = marker_folder("markers-record-failed");
+        let (path, file) = write_marker(&dir, "wgpu (automatic)").unwrap();
+        drop(file);
+        // A folder where the record should be: nothing can be written over it.
+        std::fs::create_dir(dir.join(FROZEN_NAME)).unwrap();
+        assert_eq!(take_stale_sessions(&dir), Some("wgpu (automatic)".into()));
+        assert!(path.is_file(), "the marker stays for the next start");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
